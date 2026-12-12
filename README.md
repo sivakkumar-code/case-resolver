@@ -9,8 +9,8 @@
 **A customer email, comment or query comes in. Case Resolver works out what it says and acts on it: a problem becomes a
 case for the right team, praise becomes a post on the company's Celebrate All Wins page.**
 
-> 🚧 **In progress.** Working today: project setup, model access, CI, the domain model and a labelled demo dataset.
-> See [Progress](#progress).
+> 🚧 **In progress.** Working today: a message is split into items (kind, team, priority, recipient, feeling) with
+> quotes checked against the message. Cases and win posts come next. See [Progress](#progress).
 
 The finished flow:
 
@@ -57,6 +57,33 @@ the items it should be split into: the expected kind, team, priority, or the per
 ```
 
 Another company uses the same three files (`teams.json`, `people.json`, `messages.json`) in its own folder.
+
+## Understanding a message
+
+```bash
+.venv/bin/caseresolver analyse --id msg-026                 # a demo message, shown next to its expected items
+.venv/bin/caseresolver analyse "The app crashes when I open a report. Also, Jordan on support was lovely."
+.venv/bin/caseresolver analyse --id msg-026 --json          # the analysis as JSON
+```
+
+```text
+2 item(s)
+
+1. appreciation → integrations · feels: grateful and happy  (confidence: high)
+   The customer praises the Integrations team for the new Salesforce sync feature.
+   "Integrations team, great job on the new Salesforce sync, it saves us hours every week!"
+
+2. issue → integrations · normal  (confidence: high)
+   Contacts with accents in their names arrive garbled through the Salesforce sync.
+   "contacts with accents in their names (like Åsa or José) arrive garbled."
+
+Expected: appreciation → integrations + issue → integrations · normal
+```
+
+One model call returns a typed `Analysis`. Code then checks what the schema can't: every quote must really be in the
+message (ignoring case, spacing and curly vs straight quote marks), and every team must exist. If the answer breaks
+the schema or a check, the model is told exactly what is wrong and answers once more. The message is passed as data,
+inside `<message>` tags, and the prompt says instructions inside it are ignored.
 
 ## Works with your model
 
@@ -108,6 +135,7 @@ added and why. `main` is the latest finished step.
 | ✅ 00 | Python project, typed settings, one model factory for every provider, first model call, tests without an API key |
 | ✅ 01 | Quality gates: ruff, mypy (strict), coverage ≥ 90%, pre-commit, GitHub Actions CI |
 | ✅ 02 | Domain models (`Message`, `Sender`, `Team`, `Person`, `Directory`, labels), the demo company's teams and staff, 36 labelled test messages covering all 8 kinds; data files are checked on load (unknown fields, teams and people); `caseresolver examples` |
+| ✅ 03 | Understanding a message: one structured model call splits it into items (kind, summary, quotes, team, priority, recipient, feeling, confidence); code checks every quote is in the message and every team exists, and sends problems back once; works the same way for every provider; `caseresolver analyse` |
 
 ## License
 

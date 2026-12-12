@@ -25,6 +25,7 @@ CASE_KINDS: frozenset[ItemKind] = frozenset({"issue", "refund_request", "cancell
 """Kinds that become a case for a team."""
 
 Priority = Literal["low", "normal", "high", "urgent"]
+Confidence = Literal["low", "medium", "high"]
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=64)]
 """Lowercase words joined by hyphens, e.g. "identity-access", "msg-007"."""
@@ -105,6 +106,77 @@ class Message(_Model):
         return self
 
 
+# ---------- what the model found in a message ----------
+
+
+class Item(_Model):
+    """One thing a message contains, as the model read it. The field descriptions are sent to the model."""
+
+    kind: ItemKind
+    summary: str = Field(
+        min_length=10, max_length=300, description="One sentence in English saying what this item is about."
+    )
+    quotes: tuple[str, ...] = Field(
+        min_length=1,
+        max_length=3,
+        description="1 to 3 short phrases copied exactly, character for character, from the message.",
+    )
+    team: str | None = Field(
+        default=None,
+        description="Only for issue, refund_request, cancellation, complaint: the id of the team that owns it.",
+    )
+    priority: Priority | None = Field(
+        default=None, description="Only for issue, refund_request, cancellation, complaint."
+    )
+    needs_details: bool = Field(
+        default=False,
+        description="Only for issue, refund_request, cancellation, complaint: true if too vague to act on.",
+    )
+    recipient_name: str | None = Field(
+        default=None, description="Only for appreciation: the name of the person praised, exactly as written."
+    )
+    recipient_team: str | None = Field(
+        default=None,
+        description="Only for appreciation: the id of the team praised, or of the praised person's team if the "
+        "message names or describes it.",
+    )
+    feeling: str | None = Field(
+        default=None, max_length=60, description="Only for appreciation and complaint: how the sender feels."
+    )
+    confidence: Confidence
+
+    @model_validator(mode="after")
+    def _fields_fit_the_kind(self) -> Self:
+        if self.kind in CASE_KINDS:
+            if self.priority is None:
+                raise ValueError(f"an item of kind {self.kind!r} needs a priority")
+            if self.team is None and not self.needs_details:
+                raise ValueError(
+                    f"an item of kind {self.kind!r} needs a team (or needs_details: true if it is too vague)"
+                )
+        elif self.team is not None or self.priority is not None or self.needs_details:
+            raise ValueError(f"team, priority and needs_details are only for case kinds, not {self.kind}")
+        if self.kind != "appreciation" and (self.recipient_name is not None or self.recipient_team is not None):
+            raise ValueError(f"recipient_name and recipient_team are only for appreciation, not {self.kind}")
+        if self.feeling is not None and self.kind not in {"appreciation", "complaint"}:
+            raise ValueError(f"feeling is only for appreciation and complaint, not {self.kind}")
+        return self
+
+
+class Analysis(_Model):
+    """Everything the model found in one message."""
+
+    items: tuple[Item, ...] = Field(
+        min_length=1, description="One item per distinct thing the sender says or wants, in message order."
+    )
+
+    @model_validator(mode="after")
+    def _other_stands_alone(self) -> Self:
+        if len(self.items) > 1 and any(item.kind == "other" for item in self.items):
+            raise ValueError("an 'other' item is never combined with other items")
+        return self
+
+
 # ---------- test labels: the right answer for a test message ----------
 
 
@@ -122,9 +194,9 @@ class ExpectedItem(_Model):
     def _fields_fit_the_kind(self) -> Self:
         if self.kind in CASE_KINDS:
             if self.priority is None:
-                raise ValueError(f"a {self.kind} becomes a case, so it needs a priority")
+                raise ValueError(f"kind {self.kind!r} becomes a case, so it needs a priority")
             if self.team is None and not self.needs_details:
-                raise ValueError(f"a {self.kind} becomes a case, so it needs a team (or needs_details: true)")
+                raise ValueError(f"kind {self.kind!r} becomes a case, so it needs a team (or needs_details: true)")
         else:
             if self.team is not None or self.priority is not None:
                 raise ValueError(f"only kinds that become a case have a team and priority, not {self.kind}")

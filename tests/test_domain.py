@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from caseresolver.domain import Directory, ExpectedItem, LabelledMessage, Message, Person, Team
+from caseresolver.domain import Analysis, Directory, ExpectedItem, Item, LabelledMessage, Message, Person, Team
 
 BILLING = Team(id="billing", name="Billing", description="Invoices.")
 
@@ -124,3 +124,46 @@ def test_other_stands_alone() -> None:
 def test_a_labelled_message_expects_at_least_one_item() -> None:
     with pytest.raises(ValidationError):
         LabelledMessage.model_validate({"message": message(), "expected": []})
+
+
+# ---------- what the model found ----------
+
+
+def model_item(**fields: Any) -> dict[str, Any]:  # noqa: ANN401 - any field value
+    return {"kind": "question", "summary": "Asks how to export.", "quotes": ["export"], "confidence": "high", **fields}
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"kind": "issue", "team": "billing"}, "needs a priority"),
+        ({"kind": "complaint", "priority": "normal"}, "needs a team"),
+        ({"team": "billing"}, "only for case kinds"),
+        ({"needs_details": True}, "only for case kinds"),
+        ({"recipient_name": "Alex"}, "only for appreciation"),
+        ({"kind": "issue", "team": "billing", "priority": "low", "recipient_team": "billing"}, "only for appreciation"),
+        ({"feeling": "happy"}, "feeling is only for appreciation and complaint"),
+        ({"summary": "short"}, "at least 10 characters"),
+        ({"quotes": []}, "at least 1 item"),
+        ({"quotes": ["a", "b", "c", "d"]}, "at most 3 items"),
+        ({"confidence": "certain"}, "Input should be 'low', 'medium' or 'high'"),
+    ],
+)
+def test_item_fields_must_fit_the_kind(fields: dict[str, Any], error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        Item.model_validate(model_item(**fields))
+
+
+def test_items_that_fit_their_kind() -> None:
+    Item.model_validate(model_item(kind="issue", priority="normal", needs_details=True))  # vague: no team
+    Item.model_validate(model_item(kind="complaint", team="customer-success", priority="normal", feeling="let down"))
+    praise = Item.model_validate(model_item(kind="appreciation", recipient_name="Alex", recipient_team="platform"))
+    assert (praise.recipient_name, praise.recipient_team) == ("Alex", "platform")  # both: a name and its team
+
+
+def test_analysis_other_stands_alone() -> None:
+    Analysis.model_validate({"items": [model_item(kind="other")]})
+    with pytest.raises(ValidationError, match="never combined"):
+        Analysis.model_validate({"items": [model_item(kind="other"), model_item()]})
+    with pytest.raises(ValidationError):
+        Analysis.model_validate({"items": []})
