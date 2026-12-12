@@ -11,18 +11,21 @@ requires-python = ">=3.12"
 license = "MIT"
 authors = [{ name = "Sivakkumar" }]
 dependencies = [
+    "fastapi>=0.167,<1",               # the HTTP API
     "langchain>=1.5,<2",
     "langchain-anthropic>=1.5,<2",     # Claude
     "langchain-google-genai>=4.5,<5",  # Gemini (the default)
     "langchain-openai>=1.5,<2",        # OpenAI, and any service with an OpenAI-compatible API
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.6,<3",
+    "uvicorn>=0.30,<1",                # serves the API
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=6.0",
+    "httpx>=0.27",  # FastAPI's TestClient
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",

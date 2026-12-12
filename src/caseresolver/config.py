@@ -60,6 +60,14 @@ class Settings(BaseSettings):
             )
         return self.langsmith_api_key
 
+    # ---------- the HTTP API (caseresolver serve) ----------
+    # named keys, "name:key,name:key"; the name is recorded as who decided on a win post. No keys: no API.
+    api_keys: SecretStr | None = Field(default=None, validation_alias="CASERESOLVER_API_KEYS")
+    api_requests_per_minute: int = Field(default=60, ge=1, validation_alias="CASERESOLVER_API_REQUESTS_PER_MINUTE")
+    # caps on messages processed with the server's own model key (a caller's own key isn't capped), per UTC day
+    daily_message_limit: int = Field(default=100, ge=0, validation_alias="CASERESOLVER_DAILY_MESSAGE_LIMIT")
+    daily_limit_per_visitor: int = Field(default=10, ge=0, validation_alias="CASERESOLVER_DAILY_LIMIT_PER_VISITOR")
+
     @property
     def store_db(self) -> Path:
         return self.data_dir / "cases.db"  # the name from step 04, kept so existing data is upgraded, not lost

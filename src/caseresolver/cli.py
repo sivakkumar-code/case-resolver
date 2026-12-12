@@ -9,6 +9,7 @@
 - `caseresolver answers` lists questions answered from the help articles; `help-search "text"` shows what matches.
 - `caseresolver held`, `retry MSG`: messages kept because the model failed (exit code 2), and trying them again.
 - `caseresolver eval [--rounds N] [--gate]` scores the model on the labelled messages.
+- `caseresolver serve` runs the HTTP API.
 """
 
 import argparse
@@ -17,10 +18,12 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
+import uvicorn
 from langchain_core.exceptions import ModelError
 from pydantic import ValidationError
 
 from caseresolver import __version__
+from caseresolver.api.app import create_app
 from caseresolver.config import Settings
 from caseresolver.dataset import load_company, load_directory, load_examples, load_policy
 from caseresolver.domain import Directory, LabelledMessage, Message, Sender
@@ -98,6 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("waiting", help="messages waiting for the sender to answer our questions")
     commands.add_parser("answers", help="questions answered from the help articles")
     commands.add_parser("held", help="messages kept because the model failed, waiting to be retried")
+    serve = commands.add_parser("serve", help="run the HTTP API (needs CASERESOLVER_API_KEYS); docs at /docs")
+    serve.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 (this machine only)")
+    serve.add_argument("--port", type=int, default=8000)
     retry = commands.add_parser("retry", help="try a held message again")
     retry.add_argument("message_id", help="e.g. msg-001")
     search = commands.add_parser("help-search", help="the help article sections a text matches (no model call)")
@@ -181,6 +187,8 @@ def _run(args: argparse.Namespace) -> int:
         return _held()
     if args.command == "retry":
         return _retry(args.message_id)
+    if args.command == "serve":
+        return _serve(args.host, args.port)
     print(build_chat_model(Settings()).invoke(args.question).text)
     return 0
 
@@ -337,6 +345,12 @@ def _help_search(query: str) -> int:
     for hit in hits:
         print(f"{hit.score:5.2f}  {hit.section.ref}")
     print(f"{len(hits)} section(s)")
+    return 0
+
+
+def _serve(host: str, port: int) -> int:
+    app = create_app(Settings())  # fails here, with a clear message, if the API keys aren't set
+    uvicorn.run(app, host=host, port=port, log_level="warning")
     return 0
 
 

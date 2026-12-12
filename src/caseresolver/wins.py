@@ -16,6 +16,10 @@ class WinError(CaseResolverError):
     """A win post can't be approved or rejected as asked. The message says why."""
 
 
+class WinAlreadyDecidedError(WinError):
+    """The post was already approved or rejected."""
+
+
 @dataclass(frozen=True)
 class Recipient:
     person: str | None
@@ -137,4 +141,4 @@ def reject(post: WinPost, *, by: str, reason: str, now: datetime) -> WinPost:
 
 def _require_pending(post: WinPost) -> None:
     if post.status != "pending":
-        raise WinError(f"{post.ref} was already {post.status}")
+        raise WinAlreadyDecidedError(f"{post.ref} was already {post.status}")

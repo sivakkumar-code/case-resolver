@@ -275,6 +275,40 @@ It is kept, nothing is lost. Try again later:  caseresolver retry cli-f2b2350fb3
 Known limit: retries don't read the provider's suggested wait. A daily quota (Gemini's free tier: 500 requests a day
 per model) is retried for about 35 seconds before the message is held, which is pointless but harmless.
 
+## HTTP API
+
+```bash
+export CASERESOLVER_API_KEYS="web:$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+.venv/bin/caseresolver serve                      # http://127.0.0.1:8000, interactive docs at /docs
+
+KEY=...   # the part after "web:"
+curl -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+     -d '{"channel": "query", "body": "How do I invite a colleague?"}' http://127.0.0.1:8000/v1/messages
+```
+
+| Route | What it does |
+|---|---|
+| `POST /v1/messages` | process a message: returns `processed` (cases, win posts, answers, feedback), `waiting` (questions for the sender) or `held`; sent again, it returns the first result without using the model |
+| `GET /v1/messages/{id}` | what is stored about a message |
+| `POST /v1/messages/{id}/reply`, `/continue`, `/retry` | the sender's answer; continue without it; try a held message again |
+| `GET /v1/cases?team=&status=` | cases; `status=needs_review` is the human review queue |
+| `GET /v1/wins?status=` | win posts (`approved`, the default, is the Celebrate All Wins page) |
+| `POST /v1/wins/{n}/approve`, `/reject` | decide on a post; the API key's name is recorded as who decided |
+| `GET /v1/answers`, `/v1/feedback`, `/v1/waiting`, `/v1/held`, `/v1/usage` | the other lists, and today's use of the model key |
+| `GET /health`, `/ready` | no key needed |
+
+- **Named API keys** (`X-API-Key`), compared in constant time. The web app calls the API from its server, so the key
+  never reaches a browser.
+- **Model keys:** the server's own key by default, within daily caps (UTC days, counted in the database, overall
+  and per visitor via `X-Visitor-Id`). A caller can send its own key instead (`X-Model-Key`, optionally
+  `X-Model: provider:model`): used for that request only, never stored or logged, and not capped. A use is counted
+  when it is attempted, so failing requests can't get around the cap.
+- **Errors** are JSON `{"error": {"code", "message", "request_id"}}` with the right status (401, 404, 409 for a
+  conflict with the current state, 422 invalid input, 429 rate or daily limit with `Retry-After`, 500 without
+  details); every response has an `X-Request-ID`.
+- Requests per minute per key (`CASERESOLVER_API_REQUESTS_PER_MINUTE`, in memory) and a 10,000-character limit on a
+  message.
+
 ## Evals: measured, not guessed
 
 The 36 labelled messages are the answer key. `caseresolver eval` runs them through the real model and scores **what
@@ -372,6 +406,7 @@ added and why. `main` is the latest finished step.
 | ✅ 08 | The same problem, reported again: a new issue is compared with its team's recent open issue cases by the model and linked to the first report of the same fault; vague cases aren't compared; a failed check never costs the case; `cases` shows the link |
 | ✅ 09 | Answers from help articles: BM25 keyword search over article sections (no embeddings), answers written only from the sections found with citations and supporting sentences checked in code, no answer rather than a guess; unanswered questions become cases for a team set in `routing.json`; suggested fixes on issue cases; schema version 4; `answers`, `help-search` |
 | ✅ 10 | Failures: retries for retryable provider errors in one place, provider SDK retries off; a message whose processing fails is held (with the sender's reply, if any), never lost, and retried with `retry` (exit code 2); JSON logs without message text; optional LangSmith tracing, one trace per operation; schema version 5; `held`, `retry` |
+| ✅ 11 | HTTP API (FastAPI): every operation of the command line; named API keys; the server's model key within daily caps (overall and per visitor, counted in the database) or a caller's own key per request, never stored; per-minute rate limit; JSON errors with request ids; schema version 6; `caseresolver serve` |
 
 ## License
 

@@ -9,7 +9,7 @@ and feedback in one write transaction: all or nothing. Unique keys on (message_i
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -89,6 +89,12 @@ class Store(Protocol):
     def held_for(self, message_id: str) -> HeldMessage | None: ...
 
     def list_held(self) -> tuple[HeldMessage, ...]: ...
+
+    def use(self, day: str, limits: Mapping[str, int]) -> bool:
+        """Count one use for every subject, only if every subject is under its limit. Returns whether it counted."""
+        ...
+
+    def usage(self, day: str) -> dict[str, int]: ...
 
     def list_cases(self, team: str | None = None, status: CaseStatus | None = None) -> tuple[Case, ...]: ...
 
@@ -174,6 +180,14 @@ _UPGRADES: dict[int, tuple[str, ...]] = {
             message_id   TEXT PRIMARY KEY,
             held_at      TEXT NOT NULL,
             data         TEXT NOT NULL  -- the whole HeldMessage as JSON
+        )""",
+    ),
+    6: (  # step 11: daily use of the server's model key, for the API's caps
+        """CREATE TABLE usage (
+            day          TEXT    NOT NULL,  -- UTC date, YYYY-MM-DD
+            subject      TEXT    NOT NULL,  -- "all", or "visitor:<id>"
+            count        INTEGER NOT NULL,
+            PRIMARY KEY (day, subject)
         )""",
     ),
 }
@@ -330,6 +344,27 @@ class SQLiteStore:
         with self._connect() as db:
             rows = db.execute("SELECT data FROM held ORDER BY held_at, message_id").fetchall()
         return tuple(HeldMessage.model_validate_json(data) for (data,) in rows)
+
+    # ---------- daily usage ----------
+
+    def use(self, day: str, limits: Mapping[str, int]) -> bool:
+        with self._connect() as db, _transaction(db):  # check and count together: two requests can't both squeeze in
+            for subject, limit in limits.items():
+                row = db.execute("SELECT count FROM usage WHERE day = ? AND subject = ?", (day, subject)).fetchone()
+                if (row[0] if row else 0) >= limit:
+                    return False
+            for subject in limits:
+                db.execute(
+                    "INSERT INTO usage (day, subject, count) VALUES (?, ?, 1) "
+                    "ON CONFLICT (day, subject) DO UPDATE SET count = count + 1",
+                    (day, subject),
+                )
+        return True
+
+    def usage(self, day: str) -> dict[str, int]:
+        with self._connect() as db:
+            rows = db.execute("SELECT subject, count FROM usage WHERE day = ?", (day,)).fetchall()
+        return dict(rows)
 
     # ---------- cases ----------
 
