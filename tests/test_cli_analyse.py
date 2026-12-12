@@ -207,8 +207,9 @@ def test_process_own_text_twice_is_one_message(
 
 def test_cases_review_queue_and_one_case(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     vague = item("issue", quotes=["not working"], priority="normal", needs_details=True)
-    use_model(monkeypatch, analysis(vague))
+    use_model(monkeypatch, analysis(vague), {"questions": ["What isn't working?"]})
     cli.main(["process", "--id", "msg-027"])
+    cli.main(["continue", "msg-027"])  # the sender never replied: a person reviews it
     capsys.readouterr()
     assert cli.main(["cases", "--review"]) == 0
     assert capsys.readouterr().out.startswith("CASE-0001  needs_review  normal  -                    issue  ")
@@ -355,3 +356,55 @@ def test_eval_without_gate_always_exits_0(monkeypatch: pytest.MonkeyPatch, capsy
 def test_eval_bad_arguments(args: list[str], error: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(args) == 1
     assert capsys.readouterr().err == error
+
+
+# ---------- asking the sender ----------
+
+
+def test_ask_reply_and_waiting(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    vague = item("issue", quotes=["billing"], priority="normal", team="billing", needs_details=True)
+    clear = item(
+        "issue", summary="Invoice INV-1 has 25 seats, not 18.", quotes=["25 seats"], team="billing", priority="normal"
+    )
+    use_model(monkeypatch, analysis(vague), {"questions": ["What is wrong with the bill?"]}, analysis(clear))
+
+    assert cli.main(["process", "--id", "msg-028"]) == 0
+    assert capsys.readouterr().out == (
+        "msg-028: too vague to act on yet; waiting for the sender's reply\n"
+        "\n"
+        "Questions for the sender:\n"
+        "   1. What is wrong with the bill?\n"
+        "\n"
+        'When they reply:      caseresolver reply msg-028 "their answer"\n'
+        "If they never reply:  caseresolver continue msg-028\n"
+    )
+    assert cli.main(["process", "--id", "msg-028"]) == 0
+    assert capsys.readouterr().out.startswith("msg-028 is waiting for the sender's reply (asked ")
+
+    assert cli.main(["waiting"]) == 0
+    listing = capsys.readouterr().out
+    assert listing.startswith("msg-028  asked ")
+    assert listing.endswith(" UTC  What is wrong with the bill?\n1 message(s) waiting for a reply\n")
+
+    assert cli.main(["reply", "msg-028", "Invoice INV-1 has 25 seats but we have 18."]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "msg-028: processed\n\n   asked: What is wrong with the bill?\n"
+        "   reply: Invoice INV-1 has 25 seats but we have 18.\n\n1. CASE-0001  issue → billing · normal · open\n"
+    )
+
+    assert cli.main(["reply", "msg-028", "again"]) == 1
+    assert capsys.readouterr().err == "error: msg-028 was already processed\n"
+
+
+def test_continue_without_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    vague = item("issue", quotes=["not working"], priority="normal", needs_details=True)
+    use_model(monkeypatch, analysis(vague), {"questions": ["What isn't working?"]})
+    cli.main(["process", "--id", "msg-027"])
+    capsys.readouterr()
+    assert cli.main(["continue", "msg-027"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("msg-027: processed\n\n   continued without a reply to: What isn't working?\n\n1. CASE-0001")
+    assert "needs_review" in out
+    assert cli.main(["continue", "msg-999"]) == 1
+    assert capsys.readouterr().err == "error: msg-999 isn't waiting for a reply\n"

@@ -1,4 +1,5 @@
-"""Where results are kept: cases, win posts, feedback, and a record of every processed message.
+"""Where results are kept: cases, win posts, feedback, a record of every processed message, and messages waiting
+for the sender's reply.
 
 Code depends on the `Store` interface; `SQLiteStore` is the first implementation (Postgres comes with deployment).
 
@@ -21,8 +22,10 @@ from caseresolver.domain import (
     Case,
     CaseDraft,
     CaseStatus,
+    Clarification,
     Feedback,
     FeedbackDraft,
+    FollowUp,
     Item,
     MessageRecord,
     WinDraft,
@@ -30,8 +33,6 @@ from caseresolver.domain import (
     WinStatus,
 )
 from caseresolver.errors import CaseResolverError
-
-SCHEMA_VERSION = 2
 
 
 class StoreError(CaseResolverError):
@@ -57,11 +58,24 @@ class Store(Protocol):
         wins: Sequence[WinDraft],
         feedback: Sequence[FeedbackDraft],
         now: datetime,
+        follow_up: FollowUp | None = None,
+        skipped_questions: Sequence[str] = (),
     ) -> tuple[Result, bool]:
-        """Store everything for the message, unless it was processed before. Returns its result and whether it's new."""
+        """Store everything for the message, unless it was processed before. Returns its result and whether it's new.
+
+        A message that was waiting for the sender's reply stops waiting in the same transaction.
+        """
         ...
 
     def result_for_message(self, message_id: str) -> Result | None: ...
+
+    def ask(self, clarification: Clarification) -> bool:
+        """Keep a message that waits for the sender's reply. False if it is already waiting or was processed."""
+        ...
+
+    def waiting_for(self, message_id: str) -> Clarification | None: ...
+
+    def list_waiting(self) -> tuple[Clarification, ...]: ...
 
     def list_cases(self, team: str | None = None, status: CaseStatus | None = None) -> tuple[Case, ...]: ...
 
@@ -78,48 +92,60 @@ class Store(Protocol):
     def list_feedback(self) -> tuple[Feedback, ...]: ...
 
 
-# Each statement on its own: sqlite3's executescript() would commit the surrounding transaction first.
-_CREATE = (
-    """CREATE TABLE IF NOT EXISTS cases (
-        number       INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id   TEXT    NOT NULL,
-        item_number  INTEGER NOT NULL,
-        team         TEXT,
-        status       TEXT    NOT NULL,
-        priority     TEXT    NOT NULL,
-        created_at   TEXT    NOT NULL,
-        data         TEXT    NOT NULL,  -- the whole CaseDraft as JSON; the columns above are copies for filtering
-        UNIQUE (message_id, item_number)
-    )""",
-    "CREATE INDEX IF NOT EXISTS cases_by_team ON cases (team, status)",
-    """CREATE TABLE IF NOT EXISTS wins (
-        number       INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id   TEXT    NOT NULL,
-        item_number  INTEGER NOT NULL,
-        status       TEXT    NOT NULL,
-        created_at   TEXT    NOT NULL,
-        data         TEXT    NOT NULL,
-        UNIQUE (message_id, item_number)
-    )""",
-    """CREATE TABLE IF NOT EXISTS feedback (
-        number       INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id   TEXT    NOT NULL,
-        item_number  INTEGER NOT NULL,
-        created_at   TEXT    NOT NULL,
-        data         TEXT    NOT NULL,
-        UNIQUE (message_id, item_number)
-    )""",
-    """CREATE TABLE IF NOT EXISTS messages (
-        message_id   TEXT PRIMARY KEY,
-        processed_at TEXT NOT NULL,
-        items        TEXT  -- the analysis as JSON; NULL for messages processed before version 2
-    )""",
-)
-# Version 1 stored only cases. Its messages get records without an analysis, so they still count as processed.
-_UPGRADE_FROM_1 = (
-    "INSERT OR IGNORE INTO messages (message_id, processed_at, items) "
-    "SELECT message_id, MIN(created_at), NULL FROM cases GROUP BY message_id"
-)
+# The upgrade to each schema version, applied in order from the database's version. Each statement runs on its own:
+# sqlite3's executescript() would commit the surrounding transaction first.
+_UPGRADES: dict[int, tuple[str, ...]] = {
+    1: (  # step 04: cases
+        """CREATE TABLE cases (
+            number       INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id   TEXT    NOT NULL,
+            item_number  INTEGER NOT NULL,
+            team         TEXT,
+            status       TEXT    NOT NULL,
+            priority     TEXT    NOT NULL,
+            created_at   TEXT    NOT NULL,
+            data         TEXT    NOT NULL,  -- the whole CaseDraft as JSON; the columns above are copies for filtering
+            UNIQUE (message_id, item_number)
+        )""",
+        "CREATE INDEX cases_by_team ON cases (team, status)",
+    ),
+    2: (  # step 05: win posts, feedback, a record per message
+        """CREATE TABLE wins (
+            number       INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id   TEXT    NOT NULL,
+            item_number  INTEGER NOT NULL,
+            status       TEXT    NOT NULL,
+            created_at   TEXT    NOT NULL,
+            data         TEXT    NOT NULL,
+            UNIQUE (message_id, item_number)
+        )""",
+        """CREATE TABLE feedback (
+            number       INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id   TEXT    NOT NULL,
+            item_number  INTEGER NOT NULL,
+            created_at   TEXT    NOT NULL,
+            data         TEXT    NOT NULL,
+            UNIQUE (message_id, item_number)
+        )""",
+        """CREATE TABLE messages (
+            message_id   TEXT PRIMARY KEY,
+            processed_at TEXT NOT NULL,
+            items        TEXT  -- the analysis as JSON; NULL for messages processed before version 2
+        )""",
+        # messages processed in version 1 get records without an analysis, so they still count as processed
+        "INSERT INTO messages (message_id, processed_at, items) "
+        "SELECT message_id, MIN(created_at), NULL FROM cases GROUP BY message_id",
+    ),
+    3: (  # step 07: questions to the sender
+        """CREATE TABLE questions (
+            message_id   TEXT PRIMARY KEY,
+            asked_at     TEXT NOT NULL,
+            data         TEXT NOT NULL  -- the whole Clarification as JSON
+        )""",
+        "ALTER TABLE messages ADD COLUMN follow_up TEXT",  # JSON: the questions, and the reply or that none came
+    ),
+}
+SCHEMA_VERSION = max(_UPGRADES)
 
 
 class SQLiteStore:
@@ -134,11 +160,12 @@ class SQLiteStore:
                     f"{SCHEMA_VERSION})"
                 )
             if version < SCHEMA_VERSION:
-                with _transaction(db):
-                    for statement in _CREATE:
-                        db.execute(statement)
-                    if version == 1:
-                        db.execute(_UPGRADE_FROM_1)
+                with _transaction(db):  # all or nothing: a failed upgrade leaves the old version intact
+                    # read again under the write lock: another process may have upgraded it meanwhile
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                    for target in range(version + 1, SCHEMA_VERSION + 1):
+                        for statement in _UPGRADES[target]:
+                            db.execute(statement)
                     db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # ---------- processing a message ----------
@@ -151,6 +178,8 @@ class SQLiteStore:
         wins: Sequence[WinDraft],
         feedback: Sequence[FeedbackDraft],
         now: datetime,
+        follow_up: FollowUp | None = None,
+        skipped_questions: Sequence[str] = (),
     ) -> tuple[Result, bool]:
         owners = {d.message_id for d in cases} | {d.message_id for d in wins} | {d.message_id for d in feedback}
         if owners - {message_id}:
@@ -185,10 +214,17 @@ class SQLiteStore:
                     (message_id, entry.item_number, created_at, entry.model_dump_json()),
                 )
             analysis = json.dumps([item.model_dump(mode="json") for item in items])
-            db.execute(
-                "INSERT INTO messages (message_id, processed_at, items) VALUES (?, ?, ?)",
-                (message_id, created_at, analysis),
+            asked = json.dumps(
+                {
+                    "follow_up": follow_up.model_dump(mode="json") if follow_up else None,
+                    "skipped_questions": list(skipped_questions),
+                }
             )
+            db.execute(
+                "INSERT INTO messages (message_id, processed_at, items, follow_up) VALUES (?, ?, ?, ?)",
+                (message_id, created_at, analysis, asked),
+            )
+            db.execute("DELETE FROM questions WHERE message_id = ?", (message_id,))
             result = self._result(db, message_id)
         if result is None:  # pragma: no cover - just written in the same transaction
             raise StoreError(f"the result for {message_id} could not be read back")
@@ -197,6 +233,31 @@ class SQLiteStore:
     def result_for_message(self, message_id: str) -> Result | None:
         with self._connect() as db:
             return self._result(db, message_id)
+
+    # ---------- messages waiting for the sender ----------
+
+    def ask(self, clarification: Clarification) -> bool:
+        message_id = clarification.message.id
+        with self._connect() as db, _transaction(db):
+            processed = db.execute("SELECT 1 FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+            waiting = db.execute("SELECT 1 FROM questions WHERE message_id = ?", (message_id,)).fetchone()
+            if processed or waiting:
+                return False
+            db.execute(
+                "INSERT INTO questions (message_id, asked_at, data) VALUES (?, ?, ?)",
+                (message_id, clarification.asked_at.isoformat(), clarification.model_dump_json()),
+            )
+        return True
+
+    def waiting_for(self, message_id: str) -> Clarification | None:
+        with self._connect() as db:
+            row = db.execute("SELECT data FROM questions WHERE message_id = ?", (message_id,)).fetchone()
+        return Clarification.model_validate_json(row[0]) if row else None
+
+    def list_waiting(self) -> tuple[Clarification, ...]:
+        with self._connect() as db:
+            rows = db.execute("SELECT data FROM questions ORDER BY asked_at, message_id").fetchall()
+        return tuple(Clarification.model_validate_json(data) for (data,) in rows)
 
     # ---------- cases ----------
 
@@ -242,12 +303,19 @@ class SQLiteStore:
     # ---------- helpers ----------
 
     def _result(self, db: sqlite3.Connection, message_id: str) -> Result | None:
-        row = db.execute("SELECT processed_at, items FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+        row = db.execute(
+            "SELECT processed_at, items, follow_up FROM messages WHERE message_id = ?", (message_id,)
+        ).fetchone()
         if row is None:
             return None
-        processed_at, items = row
+        processed_at, items, asked = row
         record = MessageRecord.model_validate(
-            {"message_id": message_id, "processed_at": processed_at, "items": json.loads(items) if items else None}
+            {
+                "message_id": message_id,
+                "processed_at": processed_at,
+                "items": json.loads(items) if items else None,
+                **(json.loads(asked) if asked else {}),  # NULL for messages processed before version 3
+            }
         )
         by_message = "WHERE message_id = ?"
         return Result(

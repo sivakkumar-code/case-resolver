@@ -33,6 +33,7 @@ ANSWER = analysis(
 
 def run(store: SQLiteStore, model: StructuredFake) -> tuple[Result, bool]:
     outcome = process_message(MESSAGE, model=model, directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW)
+    assert outcome.result is not None  # nothing in this message is vague, so it never waits
     return outcome.result, outcome.created
 
 

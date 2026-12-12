@@ -300,6 +300,25 @@ class Feedback(FeedbackDraft):
         return f"FB-{self.number:04d}"
 
 
+# ---------- asking the sender ----------
+
+
+class FollowUp(_Model):
+    """The questions we asked the sender, and their reply."""
+
+    questions: tuple[Text, ...] = Field(min_length=1, max_length=2)
+    reply: Text
+
+
+class Clarification(_Model):
+    """A message waiting for the sender to answer our questions. Nothing is created for it until they do."""
+
+    message: Message
+    questions: tuple[Text, ...] = Field(min_length=1, max_length=2)
+    first_analysis: tuple[Item, ...] = Field(min_length=1)  # used as it is if the sender never replies
+    asked_at: AwareDatetime
+
+
 # ---------- what happened to a message ----------
 
 
@@ -309,6 +328,8 @@ class MessageRecord(_Model):
     message_id: Id
     processed_at: AwareDatetime
     items: tuple[Item, ...] | None  # the model's analysis; None for messages processed before records existed
+    follow_up: FollowUp | None = None  # the questions we asked and the sender's reply, if we asked
+    skipped_questions: tuple[str, ...] = ()  # questions that were asked but never answered (continued without)
 
 
 # ---------- test labels: the right answer for a test message ----------

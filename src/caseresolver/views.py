@@ -3,6 +3,7 @@
 from caseresolver.domain import (
     Analysis,
     Case,
+    Clarification,
     Directory,
     ExpectedItem,
     Feedback,
@@ -57,21 +58,38 @@ _NO_ACTION = {
 
 
 def render_outcome(outcome: Outcome, directory: Directory) -> str:
-    result = outcome.result
     message_id = outcome.message.id
+    if outcome.result is None:
+        waiting = outcome.waiting
+        if waiting is None:  # pragma: no cover - an outcome has a result or questions
+            return f"{message_id}: nothing to show"
+        head = (
+            f"{message_id}: too vague to act on yet; waiting for the sender's reply"
+            if outcome.created
+            else f"{message_id} is waiting for the sender's reply (asked {waiting.asked_at:%Y-%m-%d %H:%M} UTC)"
+        )
+        return "\n\n".join([head, render_questions(waiting)])
+
+    result = outcome.result
     head = (
         f"{message_id}: processed"
         if outcome.created
         else f"{message_id} was processed before ({result.record.processed_at:%Y-%m-%d %H:%M} UTC): nothing new created"
     )
     blocks: list[str] = []
+    record = result.record
+    if record.follow_up is not None:
+        asked = "\n".join(f"   asked: {q}" for q in record.follow_up.questions)
+        blocks.append(f"{asked}\n   reply: {record.follow_up.reply}")
+    elif record.skipped_questions:
+        blocks.append("   continued without a reply to: " + " / ".join(record.skipped_questions))
     cases = {c.item_number: c for c in result.cases}
     wins = {w.item_number: w for w in result.wins}
     feedback = {f.item_number: f for f in result.feedback}
-    if result.record.items is None:  # processed before records existed: only its cases are known
-        blocks = [render_case(case) for case in result.cases]
+    if record.items is None:  # processed before records existed: only its cases are known
+        blocks += [render_case(case) for case in result.cases]
     else:
-        for number, item in enumerate(result.record.items, start=1):
+        for number, item in enumerate(record.items, start=1):
             if number in cases:
                 blocks.append(f"{number}. " + render_case(cases[number]))
             elif number in wins:
@@ -82,6 +100,21 @@ def render_outcome(outcome: Outcome, directory: Directory) -> str:
             else:
                 blocks.append(f"{number}. {item.kind}: {_NO_ACTION.get(item.kind, 'no action')}\n   {item.summary}")
     return "\n\n".join([head, *blocks])
+
+
+def render_questions(waiting: Clarification) -> str:
+    message_id = waiting.message.id
+    questions = "\n".join(f"   {n}. {q}" for n, q in enumerate(waiting.questions, start=1))
+    return (
+        f"Questions for the sender:\n{questions}\n\n"
+        f'When they reply:      caseresolver reply {message_id} "their answer"\n'
+        f"If they never reply:  caseresolver continue {message_id}"
+    )
+
+
+def waiting_row(waiting: Clarification) -> str:
+    first = waiting.questions[0]
+    return f"{waiting.message.id}  asked {waiting.asked_at:%Y-%m-%d %H:%M} UTC  {shorten(first, 80)}"
 
 
 def render_case(case: Case) -> str:

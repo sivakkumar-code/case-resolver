@@ -11,7 +11,8 @@ case for the right team, praise becomes a post on the company's Celebrate All Wi
 
 > 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message; problems
 > become cases routed by rules in code, praise becomes win posts approved by a person, feature requests go to a
-> feedback list. See [Progress](#progress).
+> feedback list, and a message too vague to act on waits for the sender to answer one or two questions. Measured by
+> evals in CI. See [Progress](#progress).
 
 The finished flow:
 
@@ -147,13 +148,48 @@ WIN-0002  appreciation → (recipient to be chosen) · pending
 
 Feature requests go to the product feedback list (`caseresolver feedback`).
 
+## Asking the sender
+
+When a problem is too vague to act on ("Something's wrong with our billing"), nothing is created yet. The model writes
+one or two questions for the sender, and the message waits:
+
+```text
+$ caseresolver process --id msg-028
+msg-028: too vague to act on yet; waiting for the sender's reply
+
+Questions for the sender:
+   1. What specific issue are you experiencing with your billing?
+   2. Could you provide your invoice number or account details so we can investigate?
+
+$ caseresolver reply msg-028 "Invoice INV-20512 charged us for 25 seats but we only have 18 users since November."
+msg-028: processed
+
+   asked: What specific issue are you experiencing with your billing?
+   asked: Could you provide your invoice number or account details so we can investigate?
+   reply: Invoice INV-20512 charged us for 25 seats but we only have 18 users since November.
+
+1. CASE-0009  issue → billing · normal · open
+   The customer was incorrectly charged for 25 seats on invoice INV-20512 instead of their actual 18 users.
+```
+
+- The reply is read together with the message; quotes may come from the reply, never from our questions.
+- **We ask once.** If the reply is still vague, the case goes to a person (needs review), so a sender is never stuck in
+  a loop of questions.
+- **No reply?** `caseresolver continue msg-028` acts on the first reading without another model call; vague problems
+  go to review.
+- The message is acted on as a whole, so praise in it waits for the reply too.
+- The questions never ask for passwords, card numbers or codes; if the model's questions are unusable, a safe default
+  question is asked instead.
+- `caseresolver waiting` lists the messages waiting for a reply.
+
 ## Storage
 
 Everything is stored in SQLite (`.caseresolver-data/cases.db`) behind a `Store` interface. Every processed message
 gets a record (the model's analysis) saved in the same transaction as its cases, posts and feedback: all or nothing.
 A message is processed once: one that was processed before isn't sent to the model again, and the check and the
-writes happen in one write transaction, with unique keys as a backstop (tested with 8 writers at once). The database
-has a schema version and upgrades older versions when opened.
+writes happen in one write transaction, with unique keys as a backstop (tested with 8 writers at once). A message
+waiting for the sender is kept in the same database and stops waiting in the transaction that stores its result. The
+database has a schema version (now 3) and upgrades an older one step by step when opened, all in one transaction.
 
 ## Evals: measured, not guessed
 
@@ -246,6 +282,7 @@ added and why. `main` is the latest finished step.
 | ✅ 04 | Cases: routing rules in code from `routing.json` (fixed teams per kind, minimum priority, review for vague, low-confidence or security-sounding items), every decision explained; `CaseStore` interface and SQLite store, numbered cases (`CASE-0001`), no duplicates for a repeated message even with parallel writers; `caseresolver process`, `caseresolver cases` |
 | ✅ 05 | Celebrate All Wins: praise becomes a draft post (customer name and company, recipient matched to the staff directory in code, feeling, summary, only that item's words, contact details masked); approve (with edits) or reject with a reason, recorded, no double decisions; feature requests → feedback list; a record for every processed message, saved with its results in one transaction; schema version 2 with an automatic upgrade; `wins`, `approve-win`, `reject-win`, `feedback` |
 | ✅ 06 | Evals: the product's decisions on the 36 labelled messages scored (exact items, items found, team, priority, vague flags, recipient, valid analyses, security misses), several rounds, provider errors left out; kind confusion table and a list of mistakes; markdown and JSON reports; a quality gate from two baseline evals; `caseresolver eval`; an eval workflow in CI |
+| ✅ 07 | Asking the sender: a message with a problem too vague to act on waits, with one or two model-written questions (a safe default if they're unusable); the reply is read with the message; one round only; continue without a reply; schema version 3 with upgrades applied step by step; `waiting`, `reply`, `continue` |
 
 ## License
 

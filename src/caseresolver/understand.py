@@ -14,7 +14,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from caseresolver.domain import Analysis, Directory, Message
+from caseresolver.domain import Analysis, Directory, FollowUp, Message
 from caseresolver.errors import CaseResolverError
 
 MAX_ATTEMPTS = 2  # the first answer, plus one corrected answer
@@ -65,6 +65,9 @@ For appreciation and complaint: feeling, in a few words.
 For every item: a one-sentence summary in English (the message may be in another language), 1 to 3 quotes copied \
 exactly from the message, and your confidence. Leave fields that don't apply to the kind null.
 
+If there is a <follow_up>, we asked the sender questions and they replied: read the message and the reply together. \
+Quotes may come from the reply, but never from our questions.
+
 # Teams
 {teams}"""
 
@@ -77,27 +80,39 @@ def system_prompt(directory: Directory) -> str:
     return PROMPT.format(teams="\n".join(f"- {team.id}: {team.description}" for team in directory.teams))
 
 
-def render_message(message: Message) -> str:
-    """The message as the model sees it, inside <message> tags so it is clearly data."""
+def render_message(message: Message, follow_up: FollowUp | None = None) -> str:
+    """The message as the model sees it, inside <message> tags so it is clearly data, with the sender's reply."""
     sender = message.sender
     who = " ".join(part for part in (sender.name, f"({sender.company})" if sender.company else None) if part)
     lines = [f"Channel: {message.channel}", f"From: {who or 'unknown'}"]
     if message.subject:
         lines.append(f"Subject: {message.subject}")
-    return "<message>\n" + "\n".join(lines) + f"\n\n{message.body}\n</message>"
+    text = "<message>\n" + "\n".join(lines) + f"\n\n{message.body}\n</message>"
+    if follow_up is not None:
+        asked = "\n".join(f"- {q}" for q in follow_up.questions)
+        text += f"\n\n<follow_up>\nWe asked:\n{asked}\n\nThe sender replied:\n{follow_up.reply}\n</follow_up>"
+    return text
 
 
-def analyse(model: BaseChatModel, message: Message, directory: Directory) -> Analysis:
-    """Split the message into items. Raises InvalidAnalysisError if no valid answer comes after MAX_ATTEMPTS."""
+def analyse(
+    model: BaseChatModel, message: Message, directory: Directory, follow_up: FollowUp | None = None
+) -> Analysis:
+    """Split the message (with the sender's reply to our questions, if any) into items.
+
+    Raises InvalidAnalysisError if no valid answer comes after MAX_ATTEMPTS.
+    """
     runnable = model.with_structured_output(Analysis, include_raw=True)
-    prompt: list[BaseMessage] = [SystemMessage(system_prompt(directory)), HumanMessage(render_message(message))]
+    prompt: list[BaseMessage] = [
+        SystemMessage(system_prompt(directory)),
+        HumanMessage(render_message(message, follow_up)),
+    ]
     messages = prompt
     problems: list[str] = []
     for _ in range(MAX_ATTEMPTS):
         result: Any = runnable.invoke(messages)
         parsed = result["parsed"]
         if isinstance(parsed, Analysis):
-            problems = check_analysis(parsed, message, directory)
+            problems = check_analysis(parsed, message, directory, follow_up)
             if not problems:
                 return parsed
             previous = parsed.model_dump_json(exclude_defaults=True)
@@ -116,9 +131,12 @@ def analyse(model: BaseChatModel, message: Message, directory: Directory) -> Ana
     raise InvalidAnalysisError(f"no valid analysis after {MAX_ATTEMPTS} tries: {'; '.join(problems)}")
 
 
-def check_analysis(analysis: Analysis, message: Message, directory: Directory) -> list[str]:
-    """Problems the schema can't see. Empty when there are none."""
-    source = _normalise(f"{message.subject or ''}\n{message.body}")
+def check_analysis(
+    analysis: Analysis, message: Message, directory: Directory, follow_up: FollowUp | None = None
+) -> list[str]:
+    """Problems the schema can't see. Empty when there are none. Quotes may come from the reply, not our questions."""
+    reply = follow_up.reply if follow_up is not None else ""
+    source = _normalise(f"{message.subject or ''}\n{message.body}\n{reply}")
     valid_teams = ", ".join(sorted(directory.team_ids))
     problems = []
     for number, item in enumerate(analysis.items, start=1):

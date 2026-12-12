@@ -5,6 +5,7 @@
 - `caseresolver analyse --id msg-022` (or `analyse "your own text"`) splits a message into items with the model.
 - `caseresolver process --id msg-025` acts on a message: cases, draft win posts, feedback.
 - `caseresolver cases`, `wins` (the Celebrate All Wins page), `approve-win` / `reject-win`, `feedback`.
+- `caseresolver waiting`, `reply MSG "answer"`, `continue MSG`: messages too vague to act on wait for the sender.
 - `caseresolver eval [--rounds N] [--gate]` scores the model on the labelled messages.
 """
 
@@ -26,7 +27,7 @@ from caseresolver.evals.gate import check_gate
 from caseresolver.evals.runner import render_report, run_messages, summary_lines, write_report
 from caseresolver.evals.scoring import Run, score
 from caseresolver.llm import build_chat_model
-from caseresolver.processing import process_message
+from caseresolver.processing import answer, continue_without_reply, process_message
 from caseresolver.store import SQLiteStore
 from caseresolver.understand import analyse
 from caseresolver.views import (
@@ -36,6 +37,7 @@ from caseresolver.views import (
     render_outcome,
     render_win,
     render_wins_page,
+    waiting_row,
 )
 from caseresolver.wins import approve, reject
 
@@ -85,6 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     reject_cmd.add_argument("--by", required=True, help="who is rejecting it")
     reject_cmd.add_argument("--reason", required=True, help="why it shouldn't be posted")
     commands.add_parser("feedback", help="the product feedback list (feature requests)")
+    commands.add_parser("waiting", help="messages waiting for the sender to answer our questions")
+    reply = commands.add_parser("reply", help="the sender's answer to our questions; processing continues")
+    reply.add_argument("message_id", help="e.g. msg-027")
+    reply.add_argument("text", help="their answer, in quotes")
+    resume = commands.add_parser("continue", help="continue a waiting message without the sender's reply")
+    resume.add_argument("message_id", help="e.g. msg-027")
     evals = commands.add_parser("eval", help="run the labelled messages through the model and score the results")
     evals.add_argument("--rounds", type=int, default=1, help="how many times to run each message (default 1)")
     evals.add_argument("--ids", help="only these messages, comma-separated, e.g. msg-001,msg-022")
@@ -113,6 +121,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _decide_win(args.number, args.command.removesuffix("-win"), args.by, args)
         if args.command == "feedback":
             return _feedback()
+        if args.command == "waiting":
+            return _waiting()
+        if args.command in {"reply", "continue"}:
+            return _follow_up(args.message_id, args.text if args.command == "reply" else None)
         if args.command == "eval":
             return _eval(args.rounds, args.ids, args.pause, gate=args.gate)
         print(build_chat_model(Settings()).invoke(args.question).text)
@@ -231,6 +243,29 @@ def _decide_win(number: int, verdict: str, by: str, args: argparse.Namespace) ->
     else:
         decided = reject(post, by=by, reason=args.reason, now=now)
     print(render_win(store.update_win(decided), directory))
+    return 0
+
+
+def _waiting() -> int:
+    waiting = SQLiteStore(Settings().store_db).list_waiting()
+    for clarification in waiting:
+        print(waiting_row(clarification))
+    print(f"{len(waiting)} message(s) waiting for a reply")
+    return 0
+
+
+def _follow_up(message_id: str, reply: str | None) -> int:
+    settings = Settings()
+    directory = load_directory()
+    policy = load_policy(directory)
+    store = SQLiteStore(settings.store_db)
+    if reply is None:
+        outcome = continue_without_reply(message_id, directory=directory, policy=policy, store=store)
+    else:
+        outcome = answer(
+            message_id, reply, model=build_chat_model(settings), directory=directory, policy=policy, store=store
+        )
+    print(render_outcome(outcome, directory))
     return 0
 
 
