@@ -6,26 +6,57 @@
 ![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**Describe a problem in your own words. Case Resolver works out what is wrong and opens a case with the right team.**
+**A customer email, comment or query comes in. Case Resolver works out what it says and acts on it: a problem becomes a
+case for the right team, praise becomes a post on the company's Celebrate All Wins page.**
 
-> 🚧 **In progress.** Working today: project setup, model access and CI. See [Progress](#progress).
+> 🚧 **In progress.** Working today: project setup, model access, CI, the domain model and a labelled demo dataset.
+> See [Progress](#progress).
 
 The finished flow:
 
 ```mermaid
 flowchart LR
-    R[💬 Problem report] --> U[🔎 Understand<br/>category, priority, evidence]
-    U -->|details missing| Q[❓ Ask the reporter]
+    M[📨 Email, comment<br/>or query] --> U[🔎 Understand<br/>split into items]
+    U -->|too vague| Q[❓ Ask the sender]
     Q --> U
-    U --> D[🧬 Look for an existing case]
-    D --> P{⚖️ Routing rules<br/>in code}
-    P -->|confident| C[🎫 Case with the right team]
+    U --> P{⚖️ Rules in code}
+    P -->|issue, refund,<br/>cancellation, complaint| C[🎫 Case for the right team]
+    P -->|appreciation| W[🎉 Draft win post] --> A[👤 Approved by a person] --> WP[Celebrate All Wins]
+    P -->|question| K[📚 Answer from help articles]
+    P -->|feature request| F[💡 Product feedback list]
     P -->|unsure| H[👤 Human review queue]
-    H --> C
 ```
 
-The model reads and understands the report. Plain, tested code decides where the case goes, so each routing decision
-can be explained and checked.
+One message can contain several things. "Hana fixed my sign-in quickly, thank you! But my invoice still shows 12 seats"
+becomes a win post for Hana **and** a case for Billing.
+
+| Kind | What happens |
+|---|---|
+| issue | a case for the team that owns it |
+| refund request | a case for Billing |
+| cancellation | a high-priority case for Customer Success |
+| complaint | a case for Customer Success |
+| appreciation | a draft post for Celebrate All Wins (who gave it, to whom, how they feel, a summary), published once a person approves it |
+| question | an answer from help articles, or a case if none answers it |
+| feature request | an entry in the product feedback list |
+| other | nothing; the reason is recorded |
+
+The model reads and understands the message. Plain, tested code decides what happens next, so every decision can be
+explained and checked.
+
+## Demo company
+
+A fictional software company with seven teams (Billing, Identity & Access, Platform, Product Engineering, Integrations,
+Security, Customer Success), 15 staff, and 36 labelled test messages (`src/caseresolver/demo/`). The messages include
+mixed, vague, spam, Hindi-English and prompt-injection examples, and two staff members called Alex. Each one records
+the items it should be split into: the expected kind, team, priority, or the person or team being praised.
+
+```bash
+.venv/bin/caseresolver examples               # list them
+.venv/bin/caseresolver examples --id msg-022  # one in full, with its expected items
+```
+
+Another company uses the same three files (`teams.json`, `people.json`, `messages.json`) in its own folder.
 
 ## Works with your model
 
@@ -76,6 +107,7 @@ added and why. `main` is the latest finished step.
 |---|---|
 | ✅ 00 | Python project, typed settings, one model factory for every provider, first model call, tests without an API key |
 | ✅ 01 | Quality gates: ruff, mypy (strict), coverage ≥ 90%, pre-commit, GitHub Actions CI |
+| ✅ 02 | Domain models (`Message`, `Sender`, `Team`, `Person`, `Directory`, labels), the demo company's teams and staff, 36 labelled test messages covering all 8 kinds; data files are checked on load (unknown fields, teams and people); `caseresolver examples` |
 
 ## License
 

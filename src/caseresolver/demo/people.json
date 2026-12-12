@@ -1,0 +1,17 @@
+[
+  {"id": "priya-raman", "name": "Priya Raman", "team": "billing", "role": "Billing Specialist"},
+  {"id": "tom-becker", "name": "Tom Becker", "team": "billing", "role": "Billing Lead"},
+  {"id": "alex-moreno", "name": "Alex Moreno", "team": "identity-access", "role": "Identity Support Engineer"},
+  {"id": "hana-sato", "name": "Hana Sato", "team": "identity-access", "role": "Identity Engineer"},
+  {"id": "daniel-okafor", "name": "Daniel Okafor", "team": "platform", "role": "Site Reliability Engineer"},
+  {"id": "mei-lin", "name": "Mei Lin", "team": "platform", "role": "Platform Engineer"},
+  {"id": "alex-chen", "name": "Alex Chen", "team": "product-engineering", "role": "Software Engineer"},
+  {"id": "sofia-rossi", "name": "Sofia Rossi", "team": "product-engineering", "role": "Product Manager"},
+  {"id": "ravi-kumar", "name": "Ravi Kumar", "team": "integrations", "role": "Integrations Engineer"},
+  {"id": "emma-walsh", "name": "Emma Walsh", "team": "integrations", "role": "API Engineer"},
+  {"id": "grace-nwosu", "name": "Grace Nwosu", "team": "security", "role": "Security Engineer"},
+  {"id": "lukas-weber", "name": "Lukas Weber", "team": "security", "role": "Security Analyst"},
+  {"id": "maria-gonzalez", "name": "Maria Gonzalez", "team": "customer-success", "role": "Customer Success Manager"},
+  {"id": "sam-patel", "name": "Sam Patel", "team": "customer-success", "role": "Support Agent"},
+  {"id": "jordan-lee", "name": "Jordan Lee", "team": "customer-success", "role": "Support Agent"}
+]

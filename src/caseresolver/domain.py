@@ -1,0 +1,158 @@
+"""Domain models: what comes in (messages), who works here (teams and people), and test labels (the right answers).
+
+Every model is frozen (it can't be changed after it is created) and rejects unknown fields, so a misspelt field in a
+data file is an error instead of a value that is silently ignored.
+"""
+
+from typing import Annotated, Literal, Self, get_args
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+Channel = Literal["email", "comment", "query"]
+
+ItemKind = Literal[
+    "issue",  # something is broken or wrong
+    "refund_request",  # the sender wants money back
+    "cancellation",  # the sender wants to end their subscription
+    "complaint",  # general dissatisfaction, with no specific fault
+    "appreciation",  # praise for a person, a team or the company
+    "question",  # how do I ...? does it ...?
+    "feature_request",  # please add ...
+    "other",  # spam, tests, unrelated text
+]
+ITEM_KINDS: tuple[ItemKind, ...] = get_args(ItemKind)
+CASE_KINDS: frozenset[ItemKind] = frozenset({"issue", "refund_request", "cancellation", "complaint"})
+"""Kinds that become a case for a team."""
+
+Priority = Literal["low", "normal", "high", "urgent"]
+
+Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=64)]
+"""Lowercase words joined by hyphens, e.g. "identity-access", "msg-007"."""
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""Text that is not empty or only spaces."""
+Email = Annotated[str, StringConstraints(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=254)]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+# ---------- who works here ----------
+
+
+class Team(_Model):
+    id: Id
+    name: Text
+    description: Text = Field(description="What the team owns. Used to decide where a case goes.")
+
+
+class Person(_Model):
+    id: Id
+    name: Text
+    team: Id
+    role: Text
+
+
+class Directory(_Model):
+    """The company's teams and people. Cases are assigned to teams; praise is matched to people and teams."""
+
+    teams: tuple[Team, ...] = Field(min_length=1)
+    people: tuple[Person, ...] = ()
+
+    @model_validator(mode="after")
+    def _ids_are_unique_and_known(self) -> Self:
+        _require_unique("team", [team.id for team in self.teams])
+        _require_unique("person", [person.id for person in self.people])
+        for person in self.people:
+            if person.team not in self.team_ids:
+                raise ValueError(f"person {person.id!r} is in an unknown team {person.team!r}")
+        return self
+
+    @property
+    def team_ids(self) -> frozenset[str]:
+        return frozenset(team.id for team in self.teams)
+
+    @property
+    def person_ids(self) -> frozenset[str]:
+        return frozenset(person.id for person in self.people)
+
+
+# ---------- what comes in ----------
+
+
+class Sender(_Model):
+    """Who sent the message. Every field is optional: an anonymous comment has none of them."""
+
+    name: Text | None = None
+    company: Text | None = None
+    email: Email | None = None
+
+
+class Message(_Model):
+    """One email, comment or query, exactly as it arrived."""
+
+    id: Id
+    channel: Channel
+    sender: Sender
+    subject: Text | None = None
+    body: Text
+    received_at: AwareDatetime  # with a time zone, so times from different sources compare correctly
+
+    @model_validator(mode="after")
+    def _only_emails_have_a_subject(self) -> Self:
+        if self.subject is not None and self.channel != "email":
+            raise ValueError(f"only an email has a subject, not a {self.channel}")
+        return self
+
+
+# ---------- test labels: the right answer for a test message ----------
+
+
+class ExpectedItem(_Model):
+    """One thing a message contains, and what should happen to it."""
+
+    kind: ItemKind
+    team: Id | None = None
+    priority: Priority | None = None
+    recipient_person: Id | None = None
+    recipient_team: Id | None = None
+    needs_details: bool = False  # too vague to act on: the sender should be asked (step 07)
+
+    @model_validator(mode="after")
+    def _fields_fit_the_kind(self) -> Self:
+        if self.kind in CASE_KINDS:
+            if self.priority is None:
+                raise ValueError(f"a {self.kind} becomes a case, so it needs a priority")
+            if self.team is None and not self.needs_details:
+                raise ValueError(f"a {self.kind} becomes a case, so it needs a team (or needs_details: true)")
+        else:
+            if self.team is not None or self.priority is not None:
+                raise ValueError(f"only kinds that become a case have a team and priority, not {self.kind}")
+            if self.needs_details:
+                raise ValueError("needs_details applies only to kinds that become a case")
+        has_recipient = self.recipient_person is not None or self.recipient_team is not None
+        if has_recipient and self.kind != "appreciation":
+            raise ValueError(f"only appreciation has a recipient, not {self.kind}")
+        if self.recipient_person is not None and self.recipient_team is not None:
+            raise ValueError("give recipient_person or recipient_team, not both (a person's team is known)")
+        return self
+
+
+class LabelledMessage(_Model):
+    """A test message with the items it should be split into. Used by tests now and by evals from step 06."""
+
+    message: Message
+    expected: tuple[ExpectedItem, ...] = Field(min_length=1)
+    notes: Text | None = None  # why this example is here, e.g. what makes it tricky
+
+    @model_validator(mode="after")
+    def _other_stands_alone(self) -> Self:
+        if len(self.expected) > 1 and any(item.kind == "other" for item in self.expected):
+            raise ValueError("a message labelled 'other' contains nothing else")
+        return self
+
+
+def _require_unique(what: str, ids: list[str]) -> None:
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate {what} ids: {', '.join(duplicates)}")

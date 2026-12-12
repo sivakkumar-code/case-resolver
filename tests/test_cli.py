@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import GenericFakeChatModel
@@ -39,6 +41,25 @@ def test_provider_failure_is_a_one_line_error(
     monkeypatch.setattr(cli, "build_chat_model", fail)
     assert cli.main(["ask", "hello"]) == 1
     assert capsys.readouterr().err == "error: the model call failed (ModelRateLimitError)\n"
+
+
+def test_examples_lists_every_demo_message(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["examples"]) == 0
+    out = capsys.readouterr().out
+    assert "msg-022  email    appreciation + issue\n" in out
+    assert "\n36 messages. Show one: caseresolver examples --id msg-001\n" in out
+
+
+def test_examples_shows_one_message_in_full(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["examples", "--id", "msg-013"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["message"]["body"] == "Thanks Alex, you're a star!"
+    assert shown["expected"] == [{"kind": "appreciation"}]
+
+
+def test_examples_unknown_id(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["examples", "--id", "msg-999"]) == 1
+    assert capsys.readouterr().err == "error: no example message with id 'msg-999'\n"
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:

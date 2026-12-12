@@ -1,0 +1,37 @@
+[
+  {
+    "id": "billing",
+    "name": "Billing",
+    "description": "Invoices, charges, payment methods, refunds, plan and seat changes, pricing."
+  },
+  {
+    "id": "identity-access",
+    "name": "Identity & Access",
+    "description": "Signing in, single sign-on (SSO), passwords, two-factor authentication, user invites, roles and permissions."
+  },
+  {
+    "id": "platform",
+    "name": "Platform",
+    "description": "Availability and speed of the whole service: outages, slowness, errors for many users, data loss, backups."
+  },
+  {
+    "id": "product-engineering",
+    "name": "Product Engineering",
+    "description": "Bugs in product features (dashboards, reports, exports, the editor, the mobile app) and the product roadmap."
+  },
+  {
+    "id": "integrations",
+    "name": "Integrations",
+    "description": "The public API, webhooks, and connections to other tools (Slack, Salesforce, Google Drive, Zapier), data imports."
+  },
+  {
+    "id": "security",
+    "name": "Security",
+    "description": "Suspected account takeover, phishing, vulnerability reports, data exposure."
+  },
+  {
+    "id": "customer-success",
+    "name": "Customer Success",
+    "description": "The support desk, onboarding and training, account management, cancellations, complaints about the service."
+  }
+]
