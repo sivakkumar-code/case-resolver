@@ -220,6 +220,97 @@ class Case(CaseDraft):
         return f"CASE-{self.number:04d}"
 
 
+# ---------- Celebrate All Wins ----------
+
+WinStatus = Literal["pending", "approved", "rejected"]
+
+
+class WinDraft(_Model):
+    """A post for the internal Celebrate All Wins page, made from one appreciation item."""
+
+    message_id: Id
+    item_number: int = Field(ge=1)
+    giver_name: str | None  # the customer, as they signed; their email is never copied onto a post
+    giver_company: str | None
+    recipient_person: Id | None = None
+    recipient_team: Id | None = None
+    needs_recipient: bool = False  # the name matched nobody, or several people: a person must choose
+    recipient_note: Text  # how the recipient was found, shown to the person approving
+    feeling: str | None = None
+    summary: Text
+    quotes: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_recipient(self) -> Self:
+        if self.recipient_person is not None and self.recipient_team is not None:
+            raise ValueError("a post is for a person or a team, not both (a person's team is known)")
+        if self.needs_recipient and (self.recipient_person is not None):
+            raise ValueError("a post with a chosen person doesn't need a recipient")
+        return self
+
+
+class WinDecision(_Model):
+    verdict: Literal["approved", "rejected"]
+    by: Text
+    at: AwareDatetime
+    reason: str | None = None  # why it was rejected
+    edited: tuple[str, ...] = ()  # fields the approver changed, e.g. ("summary",)
+
+
+class WinPost(WinDraft):
+    number: int = Field(ge=1)
+    created_at: AwareDatetime
+    status: WinStatus = "pending"
+    decision: WinDecision | None = None
+
+    @model_validator(mode="after")
+    def _status_matches_decision(self) -> Self:
+        if (self.status == "pending") != (self.decision is None):
+            raise ValueError("a pending post has no decision, and a decided post has one")
+        if self.decision is not None and self.decision.verdict != self.status:
+            raise ValueError("the status must match the decision")
+        if self.status == "approved" and self.needs_recipient:
+            raise ValueError("a post can't be approved before its recipient is chosen")
+        return self
+
+    @property
+    def ref(self) -> str:
+        return f"WIN-{self.number:04d}"
+
+
+# ---------- product feedback ----------
+
+
+class FeedbackDraft(_Model):
+    """A feature request, for Product Engineering's feedback list."""
+
+    message_id: Id
+    item_number: int = Field(ge=1)
+    summary: Text
+    quotes: tuple[str, ...] = Field(min_length=1)
+    sender_company: str | None = None
+
+
+class Feedback(FeedbackDraft):
+    number: int = Field(ge=1)
+    created_at: AwareDatetime
+
+    @property
+    def ref(self) -> str:
+        return f"FB-{self.number:04d}"
+
+
+# ---------- what happened to a message ----------
+
+
+class MessageRecord(_Model):
+    """Every processed message gets one, in the same transaction as its cases, posts and feedback."""
+
+    message_id: Id
+    processed_at: AwareDatetime
+    items: tuple[Item, ...] | None  # the model's analysis; None for messages processed before records existed
+
+
 # ---------- test labels: the right answer for a test message ----------
 
 

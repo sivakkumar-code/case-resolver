@@ -3,7 +3,8 @@
 - `caseresolver ask "question"` checks the whole chain: config -> model -> answer.
 - `caseresolver examples` lists the demo company's labelled test messages; `--id msg-007` shows one in full.
 - `caseresolver analyse --id msg-022` (or `analyse "your own text"`) splits a message into items with the model.
-- `caseresolver process --id msg-025` also opens the message's cases; `caseresolver cases` lists them.
+- `caseresolver process --id msg-025` acts on a message: cases, draft win posts, feedback.
+- `caseresolver cases`, `wins` (the Celebrate All Wins page), `approve-win` / `reject-win`, `feedback`.
 """
 
 import argparse
@@ -16,24 +17,23 @@ from langchain_core.exceptions import ModelError
 from pydantic import ValidationError
 
 from caseresolver import __version__
-from caseresolver.cases import Outcome, process_message
 from caseresolver.config import Settings
 from caseresolver.dataset import load_directory, load_examples, load_policy
-from caseresolver.domain import (
-    CASE_KINDS,
-    Analysis,
-    Case,
-    Directory,
-    ExpectedItem,
-    Item,
-    LabelledMessage,
-    Message,
-    Sender,
-)
+from caseresolver.domain import Directory, LabelledMessage, Message, Sender
 from caseresolver.errors import CaseResolverError
 from caseresolver.llm import build_chat_model
-from caseresolver.store import SQLiteCaseStore
+from caseresolver.processing import process_message
+from caseresolver.store import SQLiteStore
 from caseresolver.understand import analyse
+from caseresolver.views import (
+    case_row,
+    feedback_row,
+    render_analysis,
+    render_outcome,
+    render_win,
+    render_wins_page,
+)
+from caseresolver.wins import approve, reject
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--id", help="a demo message id, e.g. msg-022 (its expected items are shown too)")
     analyse_cmd.add_argument("--channel", choices=["email", "comment", "query"], default="query")
     analyse_cmd.add_argument("--json", action="store_true", help="print the analysis as JSON")
-    process = commands.add_parser("process", help="analyse a message and open its cases")
+    process = commands.add_parser("process", help="analyse a message and act on it (cases, win posts, feedback)")
     process_source = process.add_mutually_exclusive_group(required=True)
     process_source.add_argument("text", nargs="?", help="your own message text, in quotes")
     process_source.add_argument("--id", help="a demo message id, e.g. msg-025")
@@ -61,6 +61,26 @@ def build_parser() -> argparse.ArgumentParser:
     cases.add_argument("--team", help="only this team's cases, e.g. billing")
     cases.add_argument("--review", action="store_true", help="only cases waiting for a person to check them")
     cases.add_argument("--number", type=int, help="show one case in full, e.g. 7 for CASE-0007")
+    wins = commands.add_parser("wins", help="the Celebrate All Wins page (approved posts)")
+    wins_status = wins.add_mutually_exclusive_group()
+    wins_status.add_argument(
+        "--pending", action="store_const", const="pending", dest="status", help="posts waiting for approval instead"
+    )
+    wins_status.add_argument(
+        "--rejected", action="store_const", const="rejected", dest="status", help="rejected posts instead"
+    )
+    approve_cmd = commands.add_parser("approve-win", help="approve a win post, optionally editing it")
+    approve_cmd.add_argument("number", type=int, help="e.g. 3 for WIN-0003")
+    approve_cmd.add_argument("--by", required=True, help="who is approving it")
+    approve_cmd.add_argument("--summary", help="replace the summary")
+    recipient = approve_cmd.add_mutually_exclusive_group()
+    recipient.add_argument("--to-person", help="a person id from the directory, e.g. alex-moreno")
+    recipient.add_argument("--to-team", help="a team id, e.g. platform")
+    reject_cmd = commands.add_parser("reject-win", help="reject a win post")
+    reject_cmd.add_argument("number", type=int, help="e.g. 3 for WIN-0003")
+    reject_cmd.add_argument("--by", required=True, help="who is rejecting it")
+    reject_cmd.add_argument("--reason", required=True, help="why it shouldn't be posted")
+    commands.add_parser("feedback", help="the product feedback list (feature requests)")
     return parser
 
 
@@ -76,6 +96,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _process(args.text, args.id, args.channel)
         if args.command == "cases":
             return _cases(args.team, args.review, args.number)
+        if args.command == "wins":
+            return _wins(args.status)
+        if args.command in {"approve-win", "reject-win"}:
+            return _decide_win(args.number, args.command.removesuffix("-win"), args.by, args)
+        if args.command == "feedback":
+            return _feedback()
         print(build_chat_model(Settings()).invoke(args.question).text)
     except ValidationError as error:  # a setting has a value of the wrong kind, e.g. a timeout of "abc"
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
@@ -144,81 +170,60 @@ def _process(text: str | None, message_id: str | None, channel: str) -> int:
         model=build_chat_model(settings),
         directory=directory,
         policy=load_policy(directory),
-        store=SQLiteCaseStore(settings.case_db),
+        store=SQLiteStore(settings.store_db),
     )
-    print(render_outcome(outcome))
+    print(render_outcome(outcome, directory))
     return 0
 
 
 def _cases(team: str | None, review: bool, number: int | None) -> int:
-    store = SQLiteCaseStore(Settings().case_db)
+    store = SQLiteStore(Settings().store_db)
     if number is not None:
-        case = store.get(number)
+        case = store.get_case(number)
         if case is None:
             raise CaseResolverError(f"no case number {number}")
         print(case.model_dump_json(indent=2, exclude_defaults=True))
         return 0
     cases = store.list_cases(team=team, status="needs_review" if review else None)
     for case in cases:
-        print(
-            f"{case.ref}  {case.status:<12}  {case.priority:<6}  {case.team or '-':<19}  {case.kind:<14}  "
-            f"{case.message_id}  {_shorten(case.summary, 60)}"
-        )
+        print(case_row(case))
     print(f"{len(cases)} case(s)")
     return 0
 
 
-def render_outcome(outcome: Outcome) -> str:
-    message_id = outcome.message.id
-    if not outcome.created and outcome.cases:
-        return f"{message_id} was processed before: {len(outcome.cases)} case(s), nothing new created\n\n" + (
-            "\n\n".join(_case_block(case) for case in outcome.cases)
+def _wins(status: str | None) -> int:
+    store = SQLiteStore(Settings().store_db)
+    directory = load_directory()
+    if status is None:
+        print(render_wins_page(store.list_wins(status="approved"), directory))
+        return 0
+    posts = store.list_wins(status="pending" if status == "pending" else "rejected")
+    for post in posts:
+        print(render_win(post, directory) + "\n")
+    print(f"{len(posts)} {status} post(s)")
+    return 0
+
+
+def _decide_win(number: int, verdict: str, by: str, args: argparse.Namespace) -> int:
+    store = SQLiteStore(Settings().store_db)
+    directory = load_directory()
+    post = store.get_win(number)
+    if post is None:
+        raise CaseResolverError(f"no win post number {number}")
+    now = datetime.now(UTC)
+    if verdict == "approve":
+        decided = approve(
+            post, directory, by=by, now=now, summary=args.summary, person=args.to_person, team=args.to_team
         )
-    lines = [f"{message_id}: {len(outcome.cases)} case(s) created"]
-    lines += ["", *"\n\n".join(_case_block(case) for case in outcome.cases).splitlines()] if outcome.cases else []
-    other = [item for item in (outcome.analysis.items if outcome.analysis else ()) if item.kind not in CASE_KINDS]
-    if other:
-        lines += ["", "Not cases: " + ", ".join(item.kind for item in other)]
-    return "\n".join(lines)
+    else:
+        decided = reject(post, by=by, reason=args.reason, now=now)
+    print(render_win(store.update_win(decided), directory))
+    return 0
 
 
-def _case_block(case: Case) -> str:
-    head = f"{case.ref}  {case.kind} → {case.team or '(no team yet)'} · {case.priority} · {case.status}"
-    return "\n".join([head, f"  {case.summary}", *(f"  why: {reason}" for reason in case.routing)])
-
-
-def _shorten(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def render_analysis(analysis: Analysis, example: LabelledMessage | None = None) -> str:
-    lines = [f"{len(analysis.items)} item(s)"]
-    for number, item in enumerate(analysis.items, start=1):
-        lines += ["", f"{number}. {_headline(item)}  (confidence: {item.confidence})", f"   {item.summary}"]
-        lines += [f'   "{quote}"' for quote in item.quotes]
-    if example is not None:
-        lines += ["", "Expected: " + " + ".join(_expected(item) for item in example.expected)]
-    return "\n".join(lines)
-
-
-def _headline(item: Item) -> str:
-    parts: list[str] = [item.kind]
-    if item.team or item.priority:
-        parts.append(f"→ {item.team or '(team unclear)'} · {item.priority}")
-    if item.needs_details:
-        parts.append("· needs details")
-    if item.kind == "appreciation":
-        to = " / ".join(x for x in (item.recipient_name, item.recipient_team) if x) or "the whole company"
-        parts.append(f"→ {to}")
-    if item.feeling:
-        parts.append(f"· feels: {item.feeling}")
-    return " ".join(parts)
-
-
-def _expected(item: ExpectedItem) -> str:
-    text: str = item.kind
-    if item.team or item.priority:
-        text += f" → {item.team or '(team unclear)'} · {item.priority}"
-    if item.kind == "appreciation":
-        text += f" → {item.recipient_person or item.recipient_team or 'nobody specific'}"
-    return text + (" · needs details" if item.needs_details else "")
+def _feedback() -> int:
+    entries = SQLiteStore(Settings().store_db).list_feedback()
+    for entry in entries:
+        print(feedback_row(entry))
+    print(f"{len(entries)} feature request(s)")
+    return 0

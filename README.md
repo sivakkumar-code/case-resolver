@@ -9,8 +9,9 @@
 **A customer email, comment or query comes in. Case Resolver works out what it says and acts on it: a problem becomes a
 case for the right team, praise becomes a post on the company's Celebrate All Wins page.**
 
-> 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message, and its
-> problems become stored cases routed by rules in code. Win posts come next. See [Progress](#progress).
+> 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message; problems
+> become cases routed by rules in code, praise becomes win posts approved by a person, feature requests go to a
+> feedback list. See [Progress](#progress).
 
 The finished flow:
 
@@ -116,9 +117,43 @@ The model suggests a team and priority; **routing rules in code decide**, and ev
 | minimum priority per kind | a cancellation is at least high |
 | a person checks it first (`needs_review`) | too vague to act on, the model's confidence is low, or it mentions a security word (`phish`, `hack`, `breach`, …) but isn't routed to Security |
 
-Cases are stored in SQLite (`.caseresolver-data/cases.db`) behind a `CaseStore` interface. A message never gets its
-cases twice: a message that already has cases isn't sent to the model again, and the check and the insert happen in one
-write transaction, with a unique key as a backstop (tested with 8 writers at once).
+## Celebrate All Wins
+
+Praise becomes a **draft** post. A person approves it (optionally editing the summary or choosing the recipient) or
+rejects it with a reason; who and when is recorded, and only approved posts are on the page.
+
+```bash
+.venv/bin/caseresolver wins --pending                                  # drafts waiting for approval
+.venv/bin/caseresolver approve-win 2 --by maria --to-person alex-moreno
+.venv/bin/caseresolver reject-win 5 --by maria --reason "Not a team win"
+.venv/bin/caseresolver wins                                            # the page: approved posts, newest first
+```
+
+```text
+WIN-0002  appreciation → (recipient to be chosen) · pending
+   from Ben Carter · feels: grateful and happy
+   The customer thanks Alex and expresses appreciation for their help.
+   "Thanks Alex, you're a star!"
+   recipient: 2 people are called 'Alex': Alex Moreno (Identity & Access), Alex Chen (Product Engineering); choose one
+```
+
+- **The recipient is matched in code, never guessed.** The model gives the name as written and a team if the message
+  states one; code matches it against the staff directory. "Priya" → Priya Raman; "Alex on the identity side" → Alex
+  Moreno; a plain "Alex" is held until the approver chooses.
+- **Only that item's words.** In "Hana fixed my login, thanks! But my invoice is wrong", the post is about Hana; the
+  invoice goes to a Billing case.
+- **Internal, but still a publication.** Posts show the customer's name and company, never their email address, and
+  email addresses and phone numbers in the text are masked.
+
+Feature requests go to the product feedback list (`caseresolver feedback`).
+
+## Storage
+
+Everything is stored in SQLite (`.caseresolver-data/cases.db`) behind a `Store` interface. Every processed message
+gets a record (the model's analysis) saved in the same transaction as its cases, posts and feedback: all or nothing.
+A message is processed once: one that was processed before isn't sent to the model again, and the check and the
+writes happen in one write transaction, with unique keys as a backstop (tested with 8 writers at once). The database
+has a schema version and upgrades older versions when opened.
 
 ## Works with your model
 
@@ -172,6 +207,7 @@ added and why. `main` is the latest finished step.
 | ✅ 02 | Domain models (`Message`, `Sender`, `Team`, `Person`, `Directory`, labels), the demo company's teams and staff, 36 labelled test messages covering all 8 kinds; data files are checked on load (unknown fields, teams and people); `caseresolver examples` |
 | ✅ 03 | Understanding a message: one structured model call splits it into items (kind, summary, quotes, team, priority, recipient, feeling, confidence); code checks every quote is in the message and every team exists, and sends problems back once; works the same way for every provider; `caseresolver analyse` |
 | ✅ 04 | Cases: routing rules in code from `routing.json` (fixed teams per kind, minimum priority, review for vague, low-confidence or security-sounding items), every decision explained; `CaseStore` interface and SQLite store, numbered cases (`CASE-0001`), no duplicates for a repeated message even with parallel writers; `caseresolver process`, `caseresolver cases` |
+| ✅ 05 | Celebrate All Wins: praise becomes a draft post (customer name and company, recipient matched to the staff directory in code, feeling, summary, only that item's words, contact details masked); approve (with edits) or reject with a reason, recorded, no double decisions; feature requests → feedback list; a record for every processed message, saved with its results in one transaction; schema version 2 with an automatic upgrade; `wins`, `approve-win`, `reject-win`, `feedback` |
 
 ## License
 

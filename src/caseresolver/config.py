@@ -28,9 +28,9 @@ class Settings(BaseSettings):
     # only for other services with an OpenAI-compatible API
     openai_base_url: str | None = Field(default=None, validation_alias="OPENAI_BASE_URL")
 
-    # where cases are stored (a SQLite file inside this folder)
+    # where results are stored: cases, win posts, feedback, message records (a SQLite file inside this folder)
     data_dir: Path = Field(default=Path(".caseresolver-data"), validation_alias="CASERESOLVER_DATA_DIR")
 
     @property
-    def case_db(self) -> Path:
-        return self.data_dir / "cases.db"
+    def store_db(self) -> Path:
+        return self.data_dir / "cases.db"  # the name from step 04, kept so existing data is upgraded, not lost
