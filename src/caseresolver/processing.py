@@ -1,5 +1,7 @@
 """From a message to stored results: analyse it once, then cases, win posts and feedback, all saved together.
 
+A new issue is linked to an open case about the same problem, if there is one (see similar.py).
+
 When a problem in the message is too vague to act on, the sender is asked one or two questions first and nothing is
 created yet. Their reply is read together with the message and processing continues. We ask once: if the reply is
 still vague, the case goes to a person (needs review). If the sender never replies, someone can continue without it.
@@ -24,6 +26,7 @@ from caseresolver.domain import (
 )
 from caseresolver.errors import CaseResolverError
 from caseresolver.routing import RoutingPolicy, decide
+from caseresolver.similar import link_same_problems
 from caseresolver.store import Result, Store
 from caseresolver.understand import analyse
 from caseresolver.wins import draft_wins
@@ -114,7 +117,7 @@ def process_message(
         if store.ask(clarification):
             return Outcome(message=message, result=None, waiting=clarification, created=True)
         return _known(message, store) or Outcome(message=message, result=None)  # another writer got there first
-    return _save(message, analysis, directory=directory, policy=policy, store=store, now=now)
+    return _save(message, analysis, model=model, directory=directory, policy=policy, store=store, now=now)
 
 
 def answer(
@@ -132,19 +135,36 @@ def answer(
     follow_up = FollowUp(questions=waiting.questions, reply=reply)
     analysis = analyse(model, waiting.message, directory, follow_up)
     return _save(
-        waiting.message, analysis, directory=directory, policy=policy, store=store, now=now, follow_up=follow_up
+        waiting.message,
+        analysis,
+        model=model,
+        directory=directory,
+        policy=policy,
+        store=store,
+        now=now,
+        follow_up=follow_up,
     )
 
 
 def continue_without_reply(
-    message_id: str, *, directory: Directory, policy: RoutingPolicy, store: Store, now: Clock = _utc_now
+    message_id: str,
+    *,
+    model: BaseChatModel,
+    directory: Directory,
+    policy: RoutingPolicy,
+    store: Store,
+    now: Clock = _utc_now,
 ) -> Outcome:
-    """The sender didn't answer: act on the first analysis (vague problems go to a person). No model call."""
+    """The sender didn't answer: act on the first analysis (vague problems go to a person).
+
+    The message isn't analysed again; the model is only used to look for open cases about the same problem.
+    """
     waiting = _waiting(message_id, store)
     analysis = Analysis(items=waiting.first_analysis)
     return _save(
         waiting.message,
         analysis,
+        model=model,
         directory=directory,
         policy=policy,
         store=store,
@@ -177,6 +197,7 @@ def _save(
     message: Message,
     analysis: Analysis,
     *,
+    model: BaseChatModel,
     directory: Directory,
     policy: RoutingPolicy,
     store: Store,
@@ -184,13 +205,15 @@ def _save(
     follow_up: FollowUp | None = None,
     skipped_questions: Sequence[str] = (),
 ) -> Outcome:
+    when = now()
+    cases = link_same_problems(model, draft_cases(message, analysis, policy), store, when)
     result, created = store.save_result(
         message.id,
         analysis.items,
-        draft_cases(message, analysis, policy),
+        cases,
         draft_wins(message, analysis, directory),
         draft_feedback(message, analysis),
-        now(),
+        when,
         follow_up=follow_up,
         skipped_questions=skipped_questions,
     )

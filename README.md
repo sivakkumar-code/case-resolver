@@ -11,8 +11,8 @@ case for the right team, praise becomes a post on the company's Celebrate All Wi
 
 > 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message; problems
 > become cases routed by rules in code, praise becomes win posts approved by a person, feature requests go to a
-> feedback list, and a message too vague to act on waits for the sender to answer one or two questions. Measured by
-> evals in CI. See [Progress](#progress).
+> feedback list, a message too vague to act on waits for the sender to answer one or two questions, and a repeat of an
+> open problem is linked to it. Measured by evals in CI. See [Progress](#progress).
 
 The finished flow:
 
@@ -175,12 +175,34 @@ msg-028: processed
 - The reply is read together with the message; quotes may come from the reply, never from our questions.
 - **We ask once.** If the reply is still vague, the case goes to a person (needs review), so a sender is never stuck in
   a loop of questions.
-- **No reply?** `caseresolver continue msg-028` acts on the first reading without another model call; vague problems
-  go to review.
+- **No reply?** `caseresolver continue msg-028` acts on the first reading without analysing the message again; vague
+  problems go to review.
 - The message is acted on as a whole, so praise in it waits for the reply too.
 - The questions never ask for passwords, card numbers or codes; if the model's questions are unusable, a safe default
   question is asked instead.
 - `caseresolver waiting` lists the messages waiting for a reply.
+
+## The same problem, reported again
+
+Ten emails about one outage are one problem. A new issue is compared with its team's **open** issue cases from the
+last 14 days (the 20 most recent), and the model says which one, if any, is the same fault. The case is still created
+(each sender gets their own case), and it records the link:
+
+```text
+CASE-0019  issue → platform · urgent · open
+   The entire service is down for the team as every page returns a 503 Service Unavailable error.
+   why: platform owns it (the model's choice)
+   why: same problem as CASE-0013: Case 13 describes the exact same fault where the entire team receives Error 503 on every page.
+```
+
+- **No search index.** A plain model call works with every provider (some have no embeddings API) and matches
+  different wording. For teams with thousands of open cases, a keyword or vector prefilter would come first.
+- **A similar topic isn't the same problem:** "the CSV export misses a column" and "the PDF export fails" stay separate
+  (checked with real messages).
+- **Cases waiting for review aren't compared:** a vague case ("it's not working") doesn't say what the fault is.
+- A repeat of a repeat links to the first report, while that case is still open.
+- **Linking never costs a case:** if the check fails (a rate limit, say), the case is stored without a link and says
+  the check couldn't be done. No open cases in the team means no model call.
 
 ## Storage
 
@@ -283,6 +305,7 @@ added and why. `main` is the latest finished step.
 | ✅ 05 | Celebrate All Wins: praise becomes a draft post (customer name and company, recipient matched to the staff directory in code, feeling, summary, only that item's words, contact details masked); approve (with edits) or reject with a reason, recorded, no double decisions; feature requests → feedback list; a record for every processed message, saved with its results in one transaction; schema version 2 with an automatic upgrade; `wins`, `approve-win`, `reject-win`, `feedback` |
 | ✅ 06 | Evals: the product's decisions on the 36 labelled messages scored (exact items, items found, team, priority, vague flags, recipient, valid analyses, security misses), several rounds, provider errors left out; kind confusion table and a list of mistakes; markdown and JSON reports; a quality gate from two baseline evals; `caseresolver eval`; an eval workflow in CI |
 | ✅ 07 | Asking the sender: a message with a problem too vague to act on waits, with one or two model-written questions (a safe default if they're unusable); the reply is read with the message; one round only; continue without a reply; schema version 3 with upgrades applied step by step; `waiting`, `reply`, `continue` |
+| ✅ 08 | The same problem, reported again: a new issue is compared with its team's recent open issue cases by the model and linked to the first report of the same fault; vague cases aren't compared; a failed check never costs the case; `cases` shows the link |
 
 ## License
 

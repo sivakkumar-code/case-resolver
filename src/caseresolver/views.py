@@ -123,9 +123,10 @@ def render_case(case: Case) -> str:
 
 
 def case_row(case: Case) -> str:
+    same = f"  (same problem as CASE-{case.same_problem_as:04d})" if case.same_problem_as else ""
     return (
         f"{case.ref}  {case.status:<12}  {case.priority:<6}  {case.team or '-':<19}  {case.kind:<14}  "
-        f"{case.message_id}  {shorten(case.summary, 60)}"
+        f"{case.message_id}  {shorten(case.summary, 60)}{same}"
     )
 
 

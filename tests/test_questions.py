@@ -165,7 +165,9 @@ def test_a_reply_that_is_still_vague_goes_to_review(store: SQLiteStore) -> None:
 
 def test_continue_without_a_reply_uses_the_first_analysis(store: SQLiteStore) -> None:
     process(store, StructuredFake([VAGUE, QUESTIONS]))
-    outcome = continue_without_reply("msg-1", directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW)
+    outcome = continue_without_reply(
+        "msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW
+    )
     assert outcome.result is not None
     assert outcome.result.cases[0].status == "needs_review"
     assert len(outcome.result.wins) == 1
@@ -177,9 +179,9 @@ def test_replies_to_messages_that_are_not_waiting(store: SQLiteStore) -> None:
     with pytest.raises(NotWaitingError, match="msg-1 isn't waiting for a reply"):
         answer("msg-1", REPLY, model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
     process(store, StructuredFake([VAGUE, QUESTIONS]))
-    continue_without_reply("msg-1", directory=DIRECTORY, policy=POLICY, store=store)
+    continue_without_reply("msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
     with pytest.raises(NotWaitingError, match="msg-1 was already processed"):
-        continue_without_reply("msg-1", directory=DIRECTORY, policy=POLICY, store=store)
+        continue_without_reply("msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
 
 
 def test_a_clear_message_is_not_asked_about(store: SQLiteStore) -> None:

@@ -198,6 +198,9 @@ class CaseDraft(_Model):
     sender: Sender
     subject: str | None = None
     routing: tuple[str, ...] = Field(min_length=1, description="Why the case went where it went, in order.")
+    same_problem_as: int | None = Field(
+        default=None, ge=1, description="The number of the first open case about the same problem, if any."
+    )
 
     @model_validator(mode="after")
     def _is_a_case(self) -> Self:

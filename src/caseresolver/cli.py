@@ -259,12 +259,11 @@ def _follow_up(message_id: str, reply: str | None) -> int:
     directory = load_directory()
     policy = load_policy(directory)
     store = SQLiteStore(settings.store_db)
+    model = build_chat_model(settings)
     if reply is None:
-        outcome = continue_without_reply(message_id, directory=directory, policy=policy, store=store)
+        outcome = continue_without_reply(message_id, model=model, directory=directory, policy=policy, store=store)
     else:
-        outcome = answer(
-            message_id, reply, model=build_chat_model(settings), directory=directory, policy=policy, store=store
-        )
+        outcome = answer(message_id, reply, model=model, directory=directory, policy=policy, store=store)
     print(render_outcome(outcome, directory))
     return 0
 
