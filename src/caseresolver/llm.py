@@ -1,7 +1,5 @@
 """Builds the chat model from settings. This is the only place a model is created."""
 
-from typing import Any
-
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from pydantic import SecretStr
@@ -24,10 +22,15 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
             f"where provider is one of: {', '.join(PROVIDERS)}"
         )
 
-    options: dict[str, Any] = {"timeout": settings.model_timeout_seconds}
+    # Arguments are passed by name, not as **options: mypy can't tell which keys a dict holds, so it couldn't rule out
+    # init_chat_model's other overloads and would type the result Any instead of BaseChatModel.
+    key = _require_key(settings, provider)
+    timeout = settings.model_timeout_seconds
     if provider == "openai" and settings.openai_base_url:
-        options["base_url"] = settings.openai_base_url
-    return init_chat_model(model_name, model_provider=provider, api_key=_require_key(settings, provider), **options)
+        return init_chat_model(
+            model_name, model_provider=provider, api_key=key, timeout=timeout, base_url=settings.openai_base_url
+        )
+    return init_chat_model(model_name, model_provider=provider, api_key=key, timeout=timeout)
 
 
 def _require_key(settings: Settings, provider: str) -> SecretStr:

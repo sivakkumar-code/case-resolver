@@ -1,8 +1,14 @@
 # 🧭 Case Resolver
 
+[![CI](https://github.com/sivakkumar-code/case-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/sivakkumar-code/case-resolver/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.14-blue)
+![Type checked: mypy strict](https://img.shields.io/badge/types-mypy%20strict-informational)
+![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
 **Describe a problem in your own words. Case Resolver works out what is wrong and opens a case with the right team.**
 
-> 🚧 **In progress.** Working today: project setup and model access. See [Progress](#progress).
+> 🚧 **In progress.** Working today: project setup, model access and CI. See [Progress](#progress).
 
 The finished flow:
 
@@ -45,6 +51,20 @@ cp .env.example .env                  # then add your key
 .venv/bin/caseresolver ask "In one sentence: what is a support case?"
 ```
 
+## Development
+
+```bash
+.venv/bin/pre-commit install    # once: run the checks below automatically on every commit
+
+.venv/bin/ruff check .          # lint
+.venv/bin/ruff format .         # format
+.venv/bin/mypy                  # strict type check
+.venv/bin/pytest --cov          # tests + coverage (must stay ≥ 90%)
+```
+
+CI runs the same checks on every push and pull request, on Python 3.12 and 3.14. The tests use fake models, so CI
+needs no API keys.
+
 ## How this repo is built: one step per branch
 
 Each step lives on its own branch (`step-00-…`, `step-01-…`) and builds on the one before, so you can see what was
@@ -54,7 +74,8 @@ added and why. `main` is the latest finished step.
 
 | Step | What it added |
 |---|---|
-| 00 | Python project, typed settings, one model factory for every provider, first model call, tests without an API key |
+| ✅ 00 | Python project, typed settings, one model factory for every provider, first model call, tests without an API key |
+| ✅ 01 | Quality gates: ruff, mypy (strict), coverage ≥ 90%, pre-commit, GitHub Actions CI |
 
 ## License
 
