@@ -1,5 +1,5 @@
-"""Where results are kept: cases, win posts, feedback, a record of every processed message, and messages waiting
-for the sender's reply.
+"""Where results are kept: cases, win posts, feedback, answers, a record of every processed message, and messages
+waiting for the sender's reply.
 
 Code depends on the `Store` interface; `SQLiteStore` is the first implementation (Postgres comes with deployment).
 
@@ -19,6 +19,8 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from caseresolver.domain import (
+    Answer,
+    AnswerDraft,
     Case,
     CaseDraft,
     CaseStatus,
@@ -47,6 +49,7 @@ class Result:
     cases: tuple[Case, ...] = ()
     wins: tuple[WinPost, ...] = ()
     feedback: tuple[Feedback, ...] = ()
+    answers: tuple[Answer, ...] = ()
 
 
 class Store(Protocol):
@@ -60,6 +63,7 @@ class Store(Protocol):
         now: datetime,
         follow_up: FollowUp | None = None,
         skipped_questions: Sequence[str] = (),
+        answers: Sequence[AnswerDraft] = (),
     ) -> tuple[Result, bool]:
         """Store everything for the message, unless it was processed before. Returns its result and whether it's new.
 
@@ -90,6 +94,8 @@ class Store(Protocol):
         ...
 
     def list_feedback(self) -> tuple[Feedback, ...]: ...
+
+    def list_answers(self) -> tuple[Answer, ...]: ...
 
 
 # The upgrade to each schema version, applied in order from the database's version. Each statement runs on its own:
@@ -144,6 +150,16 @@ _UPGRADES: dict[int, tuple[str, ...]] = {
         )""",
         "ALTER TABLE messages ADD COLUMN follow_up TEXT",  # JSON: the questions, and the reply or that none came
     ),
+    4: (  # step 09: questions answered from the help articles
+        """CREATE TABLE answers (
+            number       INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id   TEXT    NOT NULL,
+            item_number  INTEGER NOT NULL,
+            created_at   TEXT    NOT NULL,
+            data         TEXT    NOT NULL,
+            UNIQUE (message_id, item_number)
+        )""",
+    ),
 }
 SCHEMA_VERSION = max(_UPGRADES)
 
@@ -180,8 +196,14 @@ class SQLiteStore:
         now: datetime,
         follow_up: FollowUp | None = None,
         skipped_questions: Sequence[str] = (),
+        answers: Sequence[AnswerDraft] = (),
     ) -> tuple[Result, bool]:
-        owners = {d.message_id for d in cases} | {d.message_id for d in wins} | {d.message_id for d in feedback}
+        owners = (
+            {d.message_id for d in cases}
+            | {d.message_id for d in wins}
+            | {d.message_id for d in feedback}
+            | {d.message_id for d in answers}
+        )
         if owners - {message_id}:
             raise ValueError("every draft must belong to the message")
         created_at = now.isoformat()
@@ -212,6 +234,11 @@ class SQLiteStore:
                 db.execute(
                     "INSERT INTO feedback (message_id, item_number, created_at, data) VALUES (?, ?, ?, ?)",
                     (message_id, entry.item_number, created_at, entry.model_dump_json()),
+                )
+            for answered in answers:
+                db.execute(
+                    "INSERT INTO answers (message_id, item_number, created_at, data) VALUES (?, ?, ?, ?)",
+                    (message_id, answered.item_number, created_at, answered.model_dump_json()),
                 )
             analysis = json.dumps([item.model_dump(mode="json") for item in items])
             asked = json.dumps(
@@ -300,6 +327,12 @@ class SQLiteStore:
         with self._connect() as db:
             return _select(db, Feedback, "feedback", "", ())
 
+    # ---------- answers ----------
+
+    def list_answers(self) -> tuple[Answer, ...]:
+        with self._connect() as db:
+            return _select(db, Answer, "answers", "", ())
+
     # ---------- helpers ----------
 
     def _result(self, db: sqlite3.Connection, message_id: str) -> Result | None:
@@ -323,6 +356,7 @@ class SQLiteStore:
             cases=_select(db, Case, "cases", by_message, (message_id,)),
             wins=_select(db, WinPost, "wins", by_message, (message_id,)),
             feedback=_select(db, Feedback, "feedback", by_message, (message_id,)),
+            answers=_select(db, Answer, "answers", by_message, (message_id,)),
         )
 
     @contextmanager

@@ -1,0 +1,20 @@
+[
+  {"question": "How do I add a new person to my workspace?", "article": "invite-people"},
+  {"question": "How can I invite a colleague?", "article": "invite-people"},
+  {"question": "Why does my invoice still show people we removed?", "article": "invoices"},
+  {"question": "Does the projects endpoint support pagination? I only get 100 results.", "article": "api"},
+  {"question": "We get 429 Too Many Requests from the API", "article": "api"},
+  {"question": "SAML response invalid after we switched to a new Okta app", "article": "single-sign-on"},
+  {"question": "I lost my phone and can't get past two-factor authentication", "article": "two-factor"},
+  {"question": "The Notes column is missing when I export to CSV", "article": "exports"},
+  {"question": "How do I download a report as a PDF?", "article": "exports"},
+  {"question": "Every webhook delivery shows failed", "article": "webhooks"},
+  {"question": "We were charged twice this month", "article": "invoices"},
+  {"question": "Can we get our money back for the unused months of our annual plan?", "article": "refunds"},
+  {"question": "How do we cancel our subscription?", "article": "cancel"},
+  {"question": "What happens to our data after we close our account?", "article": "cancel"},
+  {"question": "Our Slack channel stopped getting notifications", "article": "slack"},
+  {"question": "Where can I get your SOC 2 report and DPA?", "article": "security"},
+  {"question": "Is this email asking for my password from you?", "article": "security"},
+  {"question": "How do I make someone a viewer instead of an admin?", "article": "roles"}
+]

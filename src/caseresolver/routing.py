@@ -31,6 +31,9 @@ class RoutingPolicy(BaseModel):
     minimum_priority: dict[ItemKind, Priority] = Field(default_factory=dict)
     security: SecurityCheck | None = None
     review_when_confidence: tuple[Confidence, ...] = ("low",)
+    unanswered_question_team: Id | None = Field(
+        default=None, description="A question no help article answers becomes a case for this team (none: no case)."
+    )
 
     @model_validator(mode="after")
     def _only_case_kinds(self) -> Self:
@@ -43,6 +46,8 @@ class RoutingPolicy(BaseModel):
     def team_ids(self) -> frozenset[str]:
         """Every team the rules name (checked against the directory when the policy is loaded)."""
         teams = set(self.kind_teams.values())
+        if self.unanswered_question_team is not None:
+            teams.add(self.unanswered_question_team)
         if self.security is not None:
             teams.add(self.security.team)
         return frozenset(teams)

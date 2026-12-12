@@ -6,8 +6,9 @@ from pathlib import Path
 import pytest
 
 from caseresolver.clarify import DEFAULT_QUESTION, ask_questions, vague_items
-from caseresolver.dataset import load_directory, load_policy
+from caseresolver.dataset import Company, load_directory, load_policy
 from caseresolver.domain import Analysis, Clarification, FollowUp, Message
+from caseresolver.help import HelpIndex
 from caseresolver.processing import NotWaitingError, Outcome, answer, continue_without_reply, process_message
 from caseresolver.store import SQLiteStore
 from caseresolver.understand import check_analysis, render_message
@@ -15,6 +16,7 @@ from fakes import StructuredFake, analysis, item
 
 DIRECTORY = load_directory()
 POLICY = load_policy(DIRECTORY)
+COMPANY = Company(DIRECTORY, POLICY, HelpIndex(()))  # no help articles: no answer lookups in these tests
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
 
 MESSAGE = Message.model_validate(
@@ -57,7 +59,7 @@ def store(tmp_path: Path) -> SQLiteStore:
 
 
 def process(store: SQLiteStore, model: StructuredFake) -> Outcome:
-    return process_message(MESSAGE, model=model, directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW)
+    return process_message(MESSAGE, model=model, company=COMPANY, store=store, now=lambda: NOW)
 
 
 # ---------- the questions ----------
@@ -139,7 +141,7 @@ def test_sending_a_waiting_message_again_asks_nothing_new(store: SQLiteStore) ->
 def test_the_reply_completes_the_message(store: SQLiteStore) -> None:
     process(store, StructuredFake([VAGUE, QUESTIONS]))
     model = StructuredFake([CLEAR])
-    outcome = answer("msg-1", REPLY, model=model, directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW)
+    outcome = answer("msg-1", REPLY, model=model, company=COMPANY, store=store, now=lambda: NOW)
     assert outcome.created
     assert outcome.result is not None
     (case,) = outcome.result.cases
@@ -156,18 +158,14 @@ def test_the_reply_completes_the_message(store: SQLiteStore) -> None:
 def test_a_reply_that_is_still_vague_goes_to_review(store: SQLiteStore) -> None:
     """We ask once. A second vague answer doesn't start a loop of questions."""
     process(store, StructuredFake([VAGUE, QUESTIONS]))
-    outcome = answer(
-        "msg-1", "it just doesn't", model=StructuredFake([VAGUE]), directory=DIRECTORY, policy=POLICY, store=store
-    )
+    outcome = answer("msg-1", "it just doesn't", model=StructuredFake([VAGUE]), company=COMPANY, store=store)
     assert outcome.result is not None
     assert outcome.result.cases[0].status == "needs_review"
 
 
 def test_continue_without_a_reply_uses_the_first_analysis(store: SQLiteStore) -> None:
     process(store, StructuredFake([VAGUE, QUESTIONS]))
-    outcome = continue_without_reply(
-        "msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW
-    )
+    outcome = continue_without_reply("msg-1", model=StructuredFake([]), company=COMPANY, store=store, now=lambda: NOW)
     assert outcome.result is not None
     assert outcome.result.cases[0].status == "needs_review"
     assert len(outcome.result.wins) == 1
@@ -177,11 +175,11 @@ def test_continue_without_a_reply_uses_the_first_analysis(store: SQLiteStore) ->
 
 def test_replies_to_messages_that_are_not_waiting(store: SQLiteStore) -> None:
     with pytest.raises(NotWaitingError, match="msg-1 isn't waiting for a reply"):
-        answer("msg-1", REPLY, model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
+        answer("msg-1", REPLY, model=StructuredFake([]), company=COMPANY, store=store)
     process(store, StructuredFake([VAGUE, QUESTIONS]))
-    continue_without_reply("msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
+    continue_without_reply("msg-1", model=StructuredFake([]), company=COMPANY, store=store)
     with pytest.raises(NotWaitingError, match="msg-1 was already processed"):
-        continue_without_reply("msg-1", model=StructuredFake([]), directory=DIRECTORY, policy=POLICY, store=store)
+        continue_without_reply("msg-1", model=StructuredFake([]), company=COMPANY, store=store)
 
 
 def test_a_clear_message_is_not_asked_about(store: SQLiteStore) -> None:

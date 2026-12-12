@@ -256,8 +256,8 @@ def test_an_open_case_needs_a_team() -> None:
 
 
 def test_only_case_kinds_become_cases() -> None:
-    with pytest.raises(ValidationError, match="'question' item does not become a case"):
-        case(kind="question")
+    with pytest.raises(ValidationError, match="'appreciation' item does not become a case"):
+        case(kind="appreciation")
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,10 @@
-"""Loads a company's directory (teams, people), routing rules and labelled test messages from JSON files.
+"""Loads a company's directory (teams, people), routing rules, help articles and labelled test messages.
 
 The demo company's files are in `caseresolver/demo/`. Another company uses the same file formats in its own folder.
 """
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from caseresolver.domain import Directory, LabelledMessage
 from caseresolver.errors import CaseResolverError
+from caseresolver.help import HelpIndex, load_help
 from caseresolver.routing import RoutingPolicy
 
 DEMO_DIR = Path(__file__).parent / "demo"
@@ -18,6 +20,23 @@ DEMO_DIR = Path(__file__).parent / "demo"
 
 class DataError(CaseResolverError):
     """A data file is missing or wrong. The message names the file and the problem."""
+
+
+@dataclass(frozen=True)
+class Company:
+    """Everything about one company that processing needs: its people, its routing rules, its help articles."""
+
+    directory: Directory
+    policy: RoutingPolicy
+    help: HelpIndex
+
+
+def load_company(folder: Path = DEMO_DIR) -> Company:
+    """The company's files: teams.json, people.json, routing.json, and help/*.md (optional: no help, no answers)."""
+    directory = load_directory(folder)
+    help_folder = folder / "help"
+    sections = load_help(help_folder) if help_folder.is_dir() else ()
+    return Company(directory=directory, policy=load_policy(directory, folder), help=HelpIndex(sections))
 
 
 def load_directory(folder: Path = DEMO_DIR) -> Directory:

@@ -136,12 +136,12 @@ def check_analysis(
 ) -> list[str]:
     """Problems the schema can't see. Empty when there are none. Quotes may come from the reply, not our questions."""
     reply = follow_up.reply if follow_up is not None else ""
-    source = _normalise(f"{message.subject or ''}\n{message.body}\n{reply}")
+    source = f"{message.subject or ''}\n{message.body}\n{reply}"
     valid_teams = ", ".join(sorted(directory.team_ids))
     problems = []
     for number, item in enumerate(analysis.items, start=1):
         for quote in item.quotes:
-            if _normalise(quote) not in source:
+            if not contains_quote(source, quote):
                 problems.append(f"item {number} ({item.kind}): the quote {quote!r} is not in the message")
         for field, team in (("team", item.team), ("recipient_team", item.recipient_team)):
             if team is not None and team not in directory.team_ids:
@@ -156,6 +156,11 @@ _QUOTE_MARKS = str.maketrans(
     | {chr(c): '"' for c in (0x201C, 0x201D)}
     | {chr(c): "-" for c in (0x2013, 0x2014)}
 )
+
+
+def contains_quote(text: str, quote: str) -> bool:
+    """Is the quote in the text, ignoring case, runs of spaces, and curly vs straight quote marks and dashes?"""
+    return _normalise(quote) in _normalise(text)
 
 
 def _normalise(text: str) -> str:

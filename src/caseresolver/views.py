@@ -2,6 +2,7 @@
 
 from caseresolver.domain import (
     Analysis,
+    Answer,
     Case,
     Clarification,
     Directory,
@@ -52,7 +53,7 @@ def _expected(item: ExpectedItem) -> str:
 # ---------- what happened to a message ----------
 
 _NO_ACTION = {
-    "question": "no action: questions aren't answered automatically yet",
+    "question": "not answered, and no case was opened",  # true for any record, including ones made before answers
     "other": "no action: spam, a test, or not about the company",
 }
 
@@ -86,6 +87,7 @@ def render_outcome(outcome: Outcome, directory: Directory) -> str:
     cases = {c.item_number: c for c in result.cases}
     wins = {w.item_number: w for w in result.wins}
     feedback = {f.item_number: f for f in result.feedback}
+    answers = {a.item_number: a for a in result.answers}
     if record.items is None:  # processed before records existed: only its cases are known
         blocks += [render_case(case) for case in result.cases]
     else:
@@ -94,6 +96,8 @@ def render_outcome(outcome: Outcome, directory: Directory) -> str:
                 blocks.append(f"{number}. " + render_case(cases[number]))
             elif number in wins:
                 blocks.append(f"{number}. " + render_win(wins[number], directory))
+            elif number in answers:
+                blocks.append(f"{number}. " + render_answer(answers[number]))
             elif number in feedback:
                 entry = feedback[number]
                 blocks.append(f"{number}. {entry.ref}  feature_request → product feedback list\n   {entry.summary}")
@@ -119,7 +123,28 @@ def waiting_row(waiting: Clarification) -> str:
 
 def render_case(case: Case) -> str:
     head = f"{case.ref}  {case.kind} → {case.team or '(no team yet)'} · {case.priority} · {case.status}"
-    return "\n".join([head, f"   {case.summary}", *(f"   why: {reason}" for reason in case.routing)])
+    lines = [head, f"   {case.summary}", *(f"   why: {reason}" for reason in case.routing)]
+    if case.suggested_fix is not None:
+        lines += [
+            f"   suggested fix: {case.suggested_fix.answer}",
+            f"   sources: {'; '.join(case.suggested_fix.sources)}",
+        ]
+    return "\n".join(lines)
+
+
+def render_answer(entry: Answer) -> str:
+    return "\n".join(
+        [
+            f"{entry.ref}  question → answered from the help articles",
+            f"   {entry.question}",
+            f"   answer: {entry.reply.answer}",
+            f"   sources: {'; '.join(entry.reply.sources)}",
+        ]
+    )
+
+
+def answer_row(entry: Answer) -> str:
+    return f"{entry.ref}  {entry.message_id}  {shorten(entry.question, 60)}  [{'; '.join(entry.reply.sources)}]"
 
 
 def case_row(case: Case) -> str:

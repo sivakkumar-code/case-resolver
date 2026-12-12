@@ -6,6 +6,7 @@
 - `caseresolver process --id msg-025` acts on a message: cases, draft win posts, feedback.
 - `caseresolver cases`, `wins` (the Celebrate All Wins page), `approve-win` / `reject-win`, `feedback`.
 - `caseresolver waiting`, `reply MSG "answer"`, `continue MSG`: messages too vague to act on wait for the sender.
+- `caseresolver answers` lists questions answered from the help articles; `help-search "text"` shows what matches.
 - `caseresolver eval [--rounds N] [--gate]` scores the model on the labelled messages.
 """
 
@@ -20,7 +21,7 @@ from pydantic import ValidationError
 
 from caseresolver import __version__
 from caseresolver.config import Settings
-from caseresolver.dataset import load_directory, load_examples, load_policy
+from caseresolver.dataset import load_company, load_directory, load_examples, load_policy
 from caseresolver.domain import Directory, LabelledMessage, Message, Sender
 from caseresolver.errors import CaseResolverError
 from caseresolver.evals.gate import check_gate
@@ -31,6 +32,7 @@ from caseresolver.processing import answer, continue_without_reply, process_mess
 from caseresolver.store import SQLiteStore
 from caseresolver.understand import analyse
 from caseresolver.views import (
+    answer_row,
     case_row,
     feedback_row,
     render_analysis,
@@ -88,6 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     reject_cmd.add_argument("--reason", required=True, help="why it shouldn't be posted")
     commands.add_parser("feedback", help="the product feedback list (feature requests)")
     commands.add_parser("waiting", help="messages waiting for the sender to answer our questions")
+    commands.add_parser("answers", help="questions answered from the help articles")
+    search = commands.add_parser("help-search", help="the help article sections a text matches (no model call)")
+    search.add_argument("text", help="the text to search for, in quotes")
     reply = commands.add_parser("reply", help="the sender's answer to our questions; processing continues")
     reply.add_argument("message_id", help="e.g. msg-027")
     reply.add_argument("text", help="their answer, in quotes")
@@ -123,6 +128,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _feedback()
         if args.command == "waiting":
             return _waiting()
+        if args.command == "answers":
+            return _answers()
+        if args.command == "help-search":
+            return _help_search(args.text)
         if args.command in {"reply", "continue"}:
             return _follow_up(args.message_id, args.text if args.command == "reply" else None)
         if args.command == "eval":
@@ -188,16 +197,12 @@ def _analyse(text: str | None, message_id: str | None, channel: str, *, as_json:
 
 def _process(text: str | None, message_id: str | None, channel: str) -> int:
     settings = Settings()
-    directory = load_directory()
-    message, _ = _pick_message(text, message_id, channel, directory)
+    company = load_company()
+    message, _ = _pick_message(text, message_id, channel, company.directory)
     outcome = process_message(
-        message,
-        model=build_chat_model(settings),
-        directory=directory,
-        policy=load_policy(directory),
-        store=SQLiteStore(settings.store_db),
+        message, model=build_chat_model(settings), company=company, store=SQLiteStore(settings.store_db)
     )
-    print(render_outcome(outcome, directory))
+    print(render_outcome(outcome, company.directory))
     return 0
 
 
@@ -256,15 +261,30 @@ def _waiting() -> int:
 
 def _follow_up(message_id: str, reply: str | None) -> int:
     settings = Settings()
-    directory = load_directory()
-    policy = load_policy(directory)
+    company = load_company()
     store = SQLiteStore(settings.store_db)
     model = build_chat_model(settings)
     if reply is None:
-        outcome = continue_without_reply(message_id, model=model, directory=directory, policy=policy, store=store)
+        outcome = continue_without_reply(message_id, model=model, company=company, store=store)
     else:
-        outcome = answer(message_id, reply, model=model, directory=directory, policy=policy, store=store)
-    print(render_outcome(outcome, directory))
+        outcome = answer(message_id, reply, model=model, company=company, store=store)
+    print(render_outcome(outcome, company.directory))
+    return 0
+
+
+def _answers() -> int:
+    answers = SQLiteStore(Settings().store_db).list_answers()
+    for entry in answers:
+        print(answer_row(entry))
+    print(f"{len(answers)} answered question(s)")
+    return 0
+
+
+def _help_search(query: str) -> int:
+    hits = load_company().help.search(query)
+    for hit in hits:
+        print(f"{hit.score:5.2f}  {hit.section.ref}")
+    print(f"{len(hits)} section(s)")
     return 0
 
 

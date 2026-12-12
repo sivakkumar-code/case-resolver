@@ -11,8 +11,9 @@ case for the right team, praise becomes a post on the company's Celebrate All Wi
 
 > 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message; problems
 > become cases routed by rules in code, praise becomes win posts approved by a person, feature requests go to a
-> feedback list, a message too vague to act on waits for the sender to answer one or two questions, and a repeat of an
-> open problem is linked to it. Measured by evals in CI. See [Progress](#progress).
+> feedback list, a message too vague to act on waits for the sender to answer one or two questions, a repeat of an
+> open problem is linked to it, and questions are answered from help articles with citations. Measured by evals in CI.
+> See [Progress](#progress).
 
 The finished flow:
 
@@ -204,6 +205,36 @@ CASE-0019  issue → platform · urgent · open
 - **Linking never costs a case:** if the check fails (a rate limit, say), the case is stored without a link and says
   the check couldn't be done. No open cases in the team means no model call.
 
+## Answers from the help articles
+
+The company's help articles (`demo/help/*.md`, 12 articles, 26 sections) answer questions, and suggest fixes on issue
+cases:
+
+```text
+msg-016: processed
+
+1. ANS-0002  question → answered from the help articles
+   The user wants to know if the projects endpoint in the API supports pagination.
+   answer: Yes, the projects endpoint supports pagination by returning 100 results per page and providing a next_cursor value to retrieve subsequent pages.
+   sources: api > Pagination
+```
+
+1. **Search:** BM25 keyword ranking in plain Python over the sections (title, a `Keywords:` line of synonyms, heading,
+   text). No embeddings, so it works with every provider, costs nothing and gives the same result every run.
+   `caseresolver help-search "text"` shows what a text matches.
+2. **Answer:** the model sees only the best 4 sections and must answer from them, cite the sections it used, and copy
+   the sentences that support its answer. Code checks that the cited sections were shown to it and that every copied
+   sentence is really in them.
+3. **No guessing:** if the sections don't answer it, or the checks fail, there is no answer. The question becomes a
+   case for the team named in `routing.json` (`unanswered_question_team`: Customer Success in the demo).
+4. **Suggested fixes:** an issue case gets one when an article covers it, for example "Notifications stopped" for a
+   Slack channel that stopped getting notifications.
+5. A failed lookup (a rate limit, say) is noted on the case and never loses it.
+
+Retrieval on 18 test questions (`demo/help/retrieval.json`): the right article first for 18 of 18. This is checked in
+CI on every push (search is deterministic). The questions and articles were written together, so expect lower on real
+questions: keyword search matches words, not meaning.
+
 ## Storage
 
 Everything is stored in SQLite (`.caseresolver-data/cases.db`) behind a `Store` interface. Every processed message
@@ -306,6 +337,7 @@ added and why. `main` is the latest finished step.
 | ✅ 06 | Evals: the product's decisions on the 36 labelled messages scored (exact items, items found, team, priority, vague flags, recipient, valid analyses, security misses), several rounds, provider errors left out; kind confusion table and a list of mistakes; markdown and JSON reports; a quality gate from two baseline evals; `caseresolver eval`; an eval workflow in CI |
 | ✅ 07 | Asking the sender: a message with a problem too vague to act on waits, with one or two model-written questions (a safe default if they're unusable); the reply is read with the message; one round only; continue without a reply; schema version 3 with upgrades applied step by step; `waiting`, `reply`, `continue` |
 | ✅ 08 | The same problem, reported again: a new issue is compared with its team's recent open issue cases by the model and linked to the first report of the same fault; vague cases aren't compared; a failed check never costs the case; `cases` shows the link |
+| ✅ 09 | Answers from help articles: BM25 keyword search over article sections (no embeddings), answers written only from the sections found with citations and supporting sentences checked in code, no answer rather than a guess; unanswered questions become cases for a team set in `routing.json`; suggested fixes on issue cases; schema version 4; `answers`, `help-search` |
 
 ## License
 

@@ -177,6 +177,16 @@ class Analysis(_Model):
         return self
 
 
+# ---------- answers from the help articles ----------
+
+
+class HelpReply(_Model):
+    """An answer written only from help article sections, with the sections it came from."""
+
+    answer: Text = Field(max_length=1500)
+    sources: tuple[str, ...] = Field(min_length=1)  # section refs, e.g. "two-factor > Lost your phone"
+
+
 # ---------- cases ----------
 
 CaseStatus = Literal["open", "needs_review"]
@@ -201,10 +211,11 @@ class CaseDraft(_Model):
     same_problem_as: int | None = Field(
         default=None, ge=1, description="The number of the first open case about the same problem, if any."
     )
+    suggested_fix: HelpReply | None = None  # from the help articles, for the team (and the sender) to try
 
     @model_validator(mode="after")
     def _is_a_case(self) -> Self:
-        if self.kind not in CASE_KINDS:
+        if self.kind not in CASE_KINDS and self.kind != "question":  # a question no help article answers
             raise ValueError(f"a {self.kind!r} item does not become a case")
         if self.status == "open" and self.team is None:
             raise ValueError("an open case needs a team; without one it needs review")
@@ -301,6 +312,27 @@ class Feedback(FeedbackDraft):
     @property
     def ref(self) -> str:
         return f"FB-{self.number:04d}"
+
+
+# ---------- answered questions ----------
+
+
+class AnswerDraft(_Model):
+    """A question answered from the help articles."""
+
+    message_id: Id
+    item_number: int = Field(ge=1)
+    question: Text
+    reply: HelpReply
+
+
+class Answer(AnswerDraft):
+    number: int = Field(ge=1)
+    created_at: AwareDatetime
+
+    @property
+    def ref(self) -> str:
+        return f"ANS-{self.number:04d}"
 
 
 # ---------- asking the sender ----------

@@ -11,5 +11,6 @@
     "team": "security",
     "words": ["hack", "phish", "breach", "unauthori", "suspicious", "compromis", "malware", "leak", "takeover", "taken over"]
   },
-  "review_when_confidence": ["low"]
+  "review_when_confidence": ["low"],
+  "unanswered_question_team": "customer-success"
 }

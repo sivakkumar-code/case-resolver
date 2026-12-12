@@ -6,8 +6,17 @@ from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 
 from caseresolver import cli
-from caseresolver.dataset import load_directory, load_examples
+from caseresolver.dataset import Company, load_company, load_directory, load_examples
+from caseresolver.help import HelpIndex
 from fakes import StructuredFake, analysis, item
+
+
+@pytest.fixture(autouse=True)
+def no_help_articles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without help articles, questions and issues need no answer lookups, so each test scripts only what it tests.
+    test_help_answers_in_the_cli uses the real articles."""
+    demo = load_company()
+    monkeypatch.setattr(cli, "load_company", lambda: Company(demo.directory, demo.policy, HelpIndex(())))
 
 
 def use_model(monkeypatch: pytest.MonkeyPatch, *replies: dict[str, Any] | Exception) -> StructuredFake:
@@ -174,8 +183,10 @@ def test_process_every_kind(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
     assert capsys.readouterr().out == (
         "msg-024: processed\n"
         "\n"
-        "1. question: no action: questions aren't answered automatically yet\n"
+        "1. CASE-0001  question → customer-success · normal · open\n"
         "   Asks about weekly reports.\n"
+        "   why: no help article answers it\n"
+        "   why: an unanswered question goes to customer-success\n"
         "\n"
         "2. FB-0001  feature_request → product feedback list\n"
         "   Wants weekly report emails.\n"

@@ -1,30 +1,37 @@
-"""From a message to stored results: analyse it once, then cases, win posts and feedback, all saved together.
+"""From a message to stored results: analyse it once, then act on every item, and save it all together.
 
-A new issue is linked to an open case about the same problem, if there is one (see similar.py).
+- problems (issue, refund request, cancellation, complaint) become cases, routed by rules in code; an issue gets a
+  suggested fix if a help article covers it, and is linked to an open case about the same problem (see similar.py);
+- questions are answered from the help articles; one no article answers becomes a case (see answers.py);
+- praise becomes a draft win post; feature requests go to the feedback list.
 
 When a problem in the message is too vague to act on, the sender is asked one or two questions first and nothing is
 created yet. Their reply is read together with the message and processing continues. We ask once: if the reply is
 still vague, the case goes to a person (needs review). If the sender never replies, someone can continue without it.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from langchain_core.language_models import BaseChatModel
 
+from caseresolver.answers import try_answer
 from caseresolver.clarify import ask_questions, vague_items
+from caseresolver.dataset import Company
 from caseresolver.domain import (
     CASE_KINDS,
     Analysis,
+    AnswerDraft,
     CaseDraft,
     Clarification,
-    Directory,
     FeedbackDraft,
     FollowUp,
+    Item,
     Message,
 )
 from caseresolver.errors import CaseResolverError
+from caseresolver.help import HelpIndex
 from caseresolver.routing import RoutingPolicy, decide
 from caseresolver.similar import link_same_problems
 from caseresolver.store import Result, Store
@@ -50,28 +57,41 @@ class Outcome:
     created: bool = False  # False: nothing new was stored by this call (processed before, or already waiting)
 
 
-def draft_cases(message: Message, analysis: Analysis, policy: RoutingPolicy) -> list[CaseDraft]:
-    """One draft per case item (issue, refund request, cancellation, complaint)."""
+def draft_cases(
+    message: Message,
+    analysis: Analysis,
+    policy: RoutingPolicy,
+    unanswered: dict[int, str | None] | None = None,
+) -> list[CaseDraft]:
+    """One draft per case item, plus one per unanswered question (number → why it has no answer) if the policy names
+    a team for them."""
+    unanswered = unanswered or {}
     drafts = []
     for number, item in enumerate(analysis.items, start=1):
-        if item.kind not in CASE_KINDS:
+        if item.kind in CASE_KINDS:
+            decision = decide(item, policy)
+            team, priority, status, reasons = decision.team, decision.priority, decision.status, decision.reasons
+        elif number in unanswered and policy.unanswered_question_team is not None:
+            team, priority, status = policy.unanswered_question_team, "normal", "open"
+            note = unanswered[number] or "no help article answers it"
+            reasons = (note, f"an unanswered question goes to {team}")
+        else:
             continue
-        decision = decide(item, policy)
         drafts.append(
             CaseDraft(
                 message_id=message.id,
                 item_number=number,
                 kind=item.kind,
-                team=decision.team,
-                priority=decision.priority,
-                status=decision.status,
+                team=team,
+                priority=priority,
+                status=status,
                 summary=item.summary,
                 quotes=item.quotes,
                 feeling=item.feeling,
                 channel=message.channel,
                 sender=message.sender,
                 subject=message.subject,
-                routing=decision.reasons,
+                routing=reasons,
             )
         )
     return drafts
@@ -92,14 +112,43 @@ def draft_feedback(message: Message, analysis: Analysis) -> list[FeedbackDraft]:
     ]
 
 
+def answer_questions(
+    model: BaseChatModel, message: Message, analysis: Analysis, help_index: HelpIndex
+) -> tuple[list[AnswerDraft], dict[int, str | None]]:
+    """Answers for the question items, and the numbers of those without one (with a note if the lookup failed)."""
+    answered: list[AnswerDraft] = []
+    unanswered: dict[int, str | None] = {}
+    for number, item in enumerate(analysis.items, start=1):
+        if item.kind != "question":
+            continue
+        query = _query(item)
+        reply, note = try_answer(model, query, help_index.search(query))
+        if reply is None:
+            unanswered[number] = note
+        else:
+            answered.append(AnswerDraft(message_id=message.id, item_number=number, question=item.summary, reply=reply))
+    return answered, unanswered
+
+
+def suggest_fixes(model: BaseChatModel, drafts: Sequence[CaseDraft], help_index: HelpIndex) -> list[CaseDraft]:
+    """Each issue case with a suggested fix, if a help article covers it. A failed lookup is noted, never fatal."""
+    suggested = []
+    for draft in drafts:
+        if draft.kind != "issue":
+            suggested.append(draft)
+            continue
+        query = " ".join((draft.summary, *draft.quotes))
+        reply, note = try_answer(model, query, help_index.search(query))
+        if reply is not None:
+            draft = draft.model_copy(update={"suggested_fix": reply})
+        elif note is not None:
+            draft = draft.model_copy(update={"routing": (*draft.routing, note)})
+        suggested.append(draft)
+    return suggested
+
+
 def process_message(
-    message: Message,
-    *,
-    model: BaseChatModel,
-    directory: Directory,
-    policy: RoutingPolicy,
-    store: Store,
-    now: Clock = _utc_now,
+    message: Message, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
     """Analyse the message and act on it, or ask the sender first if a problem in it is too vague.
 
@@ -108,7 +157,7 @@ def process_message(
     known = _known(message, store)
     if known is not None:
         return known
-    analysis = analyse(model, message, directory)
+    analysis = analyse(model, message, company.directory)
     if vague_items(analysis):
         questions = ask_questions(model, message, analysis)
         clarification = Clarification(
@@ -117,47 +166,25 @@ def process_message(
         if store.ask(clarification):
             return Outcome(message=message, result=None, waiting=clarification, created=True)
         return _known(message, store) or Outcome(message=message, result=None)  # another writer got there first
-    return _save(message, analysis, model=model, directory=directory, policy=policy, store=store, now=now)
+    return _save(message, analysis, model=model, company=company, store=store, now=now)
 
 
 def answer(
-    message_id: str,
-    reply: str,
-    *,
-    model: BaseChatModel,
-    directory: Directory,
-    policy: RoutingPolicy,
-    store: Store,
-    now: Clock = _utc_now,
+    message_id: str, reply: str, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
     """The sender answered our questions: read the message and the reply together, and act on them."""
     waiting = _waiting(message_id, store)
     follow_up = FollowUp(questions=waiting.questions, reply=reply)
-    analysis = analyse(model, waiting.message, directory, follow_up)
-    return _save(
-        waiting.message,
-        analysis,
-        model=model,
-        directory=directory,
-        policy=policy,
-        store=store,
-        now=now,
-        follow_up=follow_up,
-    )
+    analysis = analyse(model, waiting.message, company.directory, follow_up)
+    return _save(waiting.message, analysis, model=model, company=company, store=store, now=now, follow_up=follow_up)
 
 
 def continue_without_reply(
-    message_id: str,
-    *,
-    model: BaseChatModel,
-    directory: Directory,
-    policy: RoutingPolicy,
-    store: Store,
-    now: Clock = _utc_now,
+    message_id: str, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
     """The sender didn't answer: act on the first analysis (vague problems go to a person).
 
-    The message isn't analysed again; the model is only used to look for open cases about the same problem.
+    The message isn't analysed again; the model is only used for help answers and to look for the same problem.
     """
     waiting = _waiting(message_id, store)
     analysis = Analysis(items=waiting.first_analysis)
@@ -165,12 +192,15 @@ def continue_without_reply(
         waiting.message,
         analysis,
         model=model,
-        directory=directory,
-        policy=policy,
+        company=company,
         store=store,
         now=now,
         skipped_questions=waiting.questions,
     )
+
+
+def _query(item: Item) -> str:
+    return " ".join((item.summary, *item.quotes))
 
 
 def _known(message: Message, store: Store) -> Outcome | None:
@@ -198,23 +228,26 @@ def _save(
     analysis: Analysis,
     *,
     model: BaseChatModel,
-    directory: Directory,
-    policy: RoutingPolicy,
+    company: Company,
     store: Store,
     now: Clock,
     follow_up: FollowUp | None = None,
-    skipped_questions: Sequence[str] = (),
+    skipped_questions: Collection[str] = (),
 ) -> Outcome:
     when = now()
-    cases = link_same_problems(model, draft_cases(message, analysis, policy), store, when)
+    answers, unanswered = answer_questions(model, message, analysis, company.help)
+    cases = draft_cases(message, analysis, company.policy, unanswered)
+    cases = suggest_fixes(model, cases, company.help)
+    cases = link_same_problems(model, cases, store, when)
     result, created = store.save_result(
         message.id,
         analysis.items,
         cases,
-        draft_wins(message, analysis, directory),
+        draft_wins(message, analysis, company.directory),
         draft_feedback(message, analysis),
         when,
         follow_up=follow_up,
-        skipped_questions=skipped_questions,
+        skipped_questions=tuple(skipped_questions),
+        answers=answers,
     )
     return Outcome(message=message, result=result, created=created)

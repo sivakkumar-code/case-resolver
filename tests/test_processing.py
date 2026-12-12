@@ -1,14 +1,16 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from caseresolver.dataset import load_directory, load_policy
+from caseresolver.dataset import Company, load_directory, load_policy
 from caseresolver.domain import Message
+from caseresolver.help import HelpIndex
 from caseresolver.processing import process_message
 from caseresolver.store import Result, SQLiteStore
 from fakes import StructuredFake, analysis, item
 
 DIRECTORY = load_directory()
 POLICY = load_policy(DIRECTORY)
+COMPANY = Company(DIRECTORY, POLICY, HelpIndex(()))  # no help articles: no answer lookups in these tests
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
 
 MESSAGE = Message.model_validate(
@@ -32,7 +34,7 @@ ANSWER = analysis(
 
 
 def run(store: SQLiteStore, model: StructuredFake) -> tuple[Result, bool]:
-    outcome = process_message(MESSAGE, model=model, directory=DIRECTORY, policy=POLICY, store=store, now=lambda: NOW)
+    outcome = process_message(MESSAGE, model=model, company=COMPANY, store=store, now=lambda: NOW)
     assert outcome.result is not None  # nothing in this message is vague, so it never waits
     return outcome.result, outcome.created
 
@@ -40,7 +42,7 @@ def run(store: SQLiteStore, model: StructuredFake) -> tuple[Result, bool]:
 def test_every_kind_of_item_is_acted_on(tmp_path: Path) -> None:
     result, created = run(SQLiteStore(tmp_path / "cases.db"), StructuredFake([ANSWER]))
     assert created
-    cancellation, refund = result.cases
+    cancellation, refund, question = result.cases
     assert (cancellation.item_number, cancellation.team, cancellation.priority) == (2, "customer-success", "high")
     assert cancellation.routing == (
         "a cancellation always goes to customer-success (the model suggested billing)",
@@ -53,7 +55,16 @@ def test_every_kind_of_item_is_acted_on(tmp_path: Path) -> None:
     (entry,) = result.feedback
     assert (entry.item_number, entry.sender_company) == (4, "Atelier Nord")
     assert result.record.items is not None
-    assert [i.kind for i in result.record.items][-1] == "question"  # recorded, nothing created for it
+    assert [i.kind for i in result.record.items][-1] == "question"
+    # no help articles in this company, so the question has no answer: it becomes a case for customer-success
+    assert (question.kind, question.item_number, question.team, question.status) == (
+        "question",
+        5,
+        "customer-success",
+        "open",
+    )
+    assert question.routing == ("no help article answers it", "an unanswered question goes to customer-success")
+    assert result.answers == ()
 
 
 def test_a_message_is_analysed_once(tmp_path: Path) -> None:
@@ -88,5 +99,5 @@ def test_another_writer_got_there_first(tmp_path: Path) -> None:
 
     result, created = run(Racing(tmp_path / "cases.db"), StructuredFake([ANSWER]))
     assert not created
-    assert len(store.list_cases()) == 2
+    assert len(store.list_cases()) == 3  # cancellation, refund, unanswered question
     assert result == store.result_for_message("msg-1")
