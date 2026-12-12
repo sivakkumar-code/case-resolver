@@ -2,13 +2,15 @@ import json
 from typing import Any
 
 import pytest
+from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 
 from caseresolver import cli
+from caseresolver.dataset import load_directory, load_examples
 from fakes import StructuredFake, analysis, item
 
 
-def use_model(monkeypatch: pytest.MonkeyPatch, *replies: dict[str, Any]) -> StructuredFake:
+def use_model(monkeypatch: pytest.MonkeyPatch, *replies: dict[str, Any] | Exception) -> StructuredFake:
     fake = StructuredFake(list(replies))
 
     def build(settings: object) -> BaseChatModel:
@@ -304,3 +306,52 @@ def test_win_command_usage(args: list[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         cli.main(args)
     assert exit_info.value.code == 2
+
+
+# ---------- eval ----------
+
+
+def test_eval_scores_and_gates(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    use_model(monkeypatch, analysis(item("question", quotes=["How do I add a new person"])))
+    assert cli.main(["eval", "--ids", "msg-015", "--gate"]) == 0
+    captured = capsys.readouterr()
+    assert "round 1  msg-015  scored\n" in captured.err
+    assert "messages with exactly the expected items: 100% (1/1)\n" in captured.out
+    assert "\ngate: passed\n" in captured.out
+    assert "report: .caseresolver-data/evals/eval-" in captured.out
+
+
+def test_eval_runs_every_message_by_default(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    examples = load_examples(load_directory())
+    monkeypatch.setattr(cli, "load_examples", lambda directory: (examples[14],))  # msg-015 only, to keep it short
+    use_model(monkeypatch, analysis(item("question", quotes=["How do I add a new person"])))
+    assert cli.main(["eval"]) == 0
+    assert "round 1  msg-015  scored\n" in capsys.readouterr().err
+
+
+def test_eval_gate_failure_exits_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    use_model(monkeypatch, analysis(item("other", quotes=["How do I add a new person"])))
+    assert cli.main(["eval", "--ids", "msg-015", "--gate"]) == 1
+    assert "\ngate: FAILED\n" in capsys.readouterr().out
+
+
+def test_eval_without_gate_always_exits_0(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    use_model(monkeypatch, ModelRateLimitError("slow down"))
+    assert cli.main(["eval", "--ids", "msg-015"]) == 0
+    captured = capsys.readouterr()
+    assert "round 1  msg-015  provider error (ModelRateLimitError)\n" in captured.err
+    assert "gate:" not in captured.out
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["eval", "--rounds", "0"], "error: --rounds must be at least 1\n"),
+        (["eval", "--ids", "msg-015,msg-999"], "error: no example message with id 'msg-999'\n"),
+    ],
+)
+def test_eval_bad_arguments(args: list[str], error: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(args) == 1
+    assert capsys.readouterr().err == error

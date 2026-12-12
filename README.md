@@ -155,6 +155,43 @@ A message is processed once: one that was processed before isn't sent to the mod
 writes happen in one write transaction, with unique keys as a backstop (tested with 8 writers at once). The database
 has a schema version and upgrades older versions when opened.
 
+## Evals: measured, not guessed
+
+The 36 labelled messages are the answer key. `caseresolver eval` runs them through the real model and scores **what
+the product decides**: the team after the routing rules, the recipient after matching the name to the directory.
+
+```bash
+.venv/bin/caseresolver eval --rounds 2           # each message twice: model answers vary between runs
+.venv/bin/caseresolver eval --gate               # exit 1 unless the scores meet the quality bar
+.venv/bin/caseresolver eval --ids msg-022,msg-034
+```
+
+Results with `gemini-3.5-flash-lite` (2026-12-13, two evals of 2 rounds each, 72 runs per eval):
+
+| Measure | Eval 1 | Eval 2 | Gate bar |
+|---|---|---|---|
+| messages split into exactly the expected items | 90% | 86% | ≥ 75% |
+| expected items found | 98% | 96% | ≥ 90% |
+| team (after routing rules) | 95% | 95% | ≥ 90% |
+| priority | 89% | 93% | ≥ 80% |
+| recipient of praise (after matching) | 100% | 100% | ≥ 90% |
+| vague messages flagged correctly | 100% | 100% | (reported) |
+| valid analyses (quotes and teams pass the checks) | 100% | 100% | ≥ 95% |
+| security issues missed (not routed to Security or review) | 0 | 0 | 0 |
+
+Each bar sits below the lower result by about twice the change between the two evals, so normal variation passes and
+a real drop fails. Missing a security issue fails the gate outright. Runs hit by provider errors (rate limits) aren't
+scored, and the gate is inconclusive if more than a quarter are.
+
+**Known weak spots** (from the reports): a Hindi-English refund request ("ek payment wapas karo") is read as an issue;
+a whole customer team locked out is rated urgent instead of high; a typo on the pricing page goes to Billing instead
+of Product Engineering; "Is that on your roadmap?" adds a question to a feature request.
+
+Each eval writes a markdown report (scores, the gate, a kind confusion table, every mistake with its count) and a
+JSON file with every run to `.caseresolver-data/evals/`. In CI, `.github/workflows/evals.yml` runs
+`caseresolver eval --gate --rounds 2` when a push changes what the product decides (prompt, routing, recipient
+matching, models, labels) or by hand; it needs the `GOOGLE_API_KEY` repository secret.
+
 ## Works with your model
 
 Set `CASERESOLVER_MODEL` to `provider:model` and add that provider's key. No code changes.
@@ -208,6 +245,7 @@ added and why. `main` is the latest finished step.
 | ✅ 03 | Understanding a message: one structured model call splits it into items (kind, summary, quotes, team, priority, recipient, feeling, confidence); code checks every quote is in the message and every team exists, and sends problems back once; works the same way for every provider; `caseresolver analyse` |
 | ✅ 04 | Cases: routing rules in code from `routing.json` (fixed teams per kind, minimum priority, review for vague, low-confidence or security-sounding items), every decision explained; `CaseStore` interface and SQLite store, numbered cases (`CASE-0001`), no duplicates for a repeated message even with parallel writers; `caseresolver process`, `caseresolver cases` |
 | ✅ 05 | Celebrate All Wins: praise becomes a draft post (customer name and company, recipient matched to the staff directory in code, feeling, summary, only that item's words, contact details masked); approve (with edits) or reject with a reason, recorded, no double decisions; feature requests → feedback list; a record for every processed message, saved with its results in one transaction; schema version 2 with an automatic upgrade; `wins`, `approve-win`, `reject-win`, `feedback` |
+| ✅ 06 | Evals: the product's decisions on the 36 labelled messages scored (exact items, items found, team, priority, vague flags, recipient, valid analyses, security misses), several rounds, provider errors left out; kind confusion table and a list of mistakes; markdown and JSON reports; a quality gate from two baseline evals; `caseresolver eval`; an eval workflow in CI |
 
 ## License
 

@@ -1,0 +1,78 @@
+name: Evals
+
+# The real evals (Gemini): the labelled messages, scored against the quality bar in src/caseresolver/evals/gate.py.
+# They cost model requests (36 messages x rounds, on a free tier), so they run only when something that changes what
+# the product decides changes, or by hand ("Run workflow"). The normal CI (ci.yml) runs on every push regardless.
+on:
+  push:
+    paths:
+      - "src/caseresolver/understand.py"
+      - "src/caseresolver/routing.py"
+      - "src/caseresolver/wins.py"
+      - "src/caseresolver/domain.py"
+      - "src/caseresolver/llm.py"
+      - "src/caseresolver/evals/**"
+      - "src/caseresolver/demo/**"
+      - "pyproject.toml"
+      - ".github/workflows/evals.yml"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Runs per message"
+        default: "2"
+        required: true
+
+# One eval at a time across all branches: they share the model provider's rate limit. Queued, not cancelled:
+# a cancelled run would already have spent its requests.
+concurrency:
+  group: evals
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval-gate:
+    name: eval-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      ROUNDS: ${{ github.event.inputs.rounds || '2' }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Check the Gemini key is set
+        run: |
+          if [ -z "$GOOGLE_API_KEY" ]; then
+            echo "::error::The GOOGLE_API_KEY secret is not set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Run the evals against the quality bar
+        run: caseresolver eval --gate --rounds "$ROUNDS"
+
+      - name: Add the report to the run summary
+        if: always()
+        run: cat .caseresolver-data/evals/*.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "No report was written." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-report
+          path: .caseresolver-data/evals/
+          if-no-files-found: ignore

@@ -5,6 +5,7 @@
 - `caseresolver analyse --id msg-022` (or `analyse "your own text"`) splits a message into items with the model.
 - `caseresolver process --id msg-025` acts on a message: cases, draft win posts, feedback.
 - `caseresolver cases`, `wins` (the Celebrate All Wins page), `approve-win` / `reject-win`, `feedback`.
+- `caseresolver eval [--rounds N] [--gate]` scores the model on the labelled messages.
 """
 
 import argparse
@@ -21,6 +22,9 @@ from caseresolver.config import Settings
 from caseresolver.dataset import load_directory, load_examples, load_policy
 from caseresolver.domain import Directory, LabelledMessage, Message, Sender
 from caseresolver.errors import CaseResolverError
+from caseresolver.evals.gate import check_gate
+from caseresolver.evals.runner import render_report, run_messages, summary_lines, write_report
+from caseresolver.evals.scoring import Run, score
 from caseresolver.llm import build_chat_model
 from caseresolver.processing import process_message
 from caseresolver.store import SQLiteStore
@@ -81,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
     reject_cmd.add_argument("--by", required=True, help="who is rejecting it")
     reject_cmd.add_argument("--reason", required=True, help="why it shouldn't be posted")
     commands.add_parser("feedback", help="the product feedback list (feature requests)")
+    evals = commands.add_parser("eval", help="run the labelled messages through the model and score the results")
+    evals.add_argument("--rounds", type=int, default=1, help="how many times to run each message (default 1)")
+    evals.add_argument("--ids", help="only these messages, comma-separated, e.g. msg-001,msg-022")
+    evals.add_argument(
+        "--pause", type=float, default=4.5, help="seconds between model calls (default 4.5: under 15 a minute)"
+    )
+    evals.add_argument("--gate", action="store_true", help="exit 1 unless the scores meet the quality bar")
     return parser
 
 
@@ -102,6 +113,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _decide_win(args.number, args.command.removesuffix("-win"), args.by, args)
         if args.command == "feedback":
             return _feedback()
+        if args.command == "eval":
+            return _eval(args.rounds, args.ids, args.pause, gate=args.gate)
         print(build_chat_model(Settings()).invoke(args.question).text)
     except ValidationError as error:  # a setting has a value of the wrong kind, e.g. a timeout of "abc"
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
@@ -227,3 +240,44 @@ def _feedback() -> int:
         print(feedback_row(entry))
     print(f"{len(entries)} feature request(s)")
     return 0
+
+
+def _eval(rounds: int, ids: str | None, pause: float, *, gate: bool) -> int:
+    if rounds < 1:
+        raise CaseResolverError("--rounds must be at least 1")
+    settings = Settings()
+    directory = load_directory()
+    policy = load_policy(directory)
+    examples = load_examples(directory)
+    if ids is not None:
+        wanted = [i.strip() for i in ids.split(",") if i.strip()]
+        unknown = sorted(set(wanted) - {e.message.id for e in examples})
+        if unknown:
+            raise CaseResolverError(f"no example message with id {', '.join(map(repr, unknown))}")
+        examples = tuple(e for e in examples if e.message.id in wanted)
+
+    def progress(run: Run) -> None:
+        state = {None: "scored", "invalid": "no valid analysis", "provider": f"provider error ({run.error_text})"}
+        print(f"round {run.round}  {run.message_id}  {state[run.error]}", file=sys.stderr)
+
+    runs = run_messages(
+        examples,
+        model=build_chat_model(settings),
+        directory=directory,
+        policy=policy,
+        rounds=rounds,
+        pause_seconds=pause,
+        on_run=progress,
+    )
+    labels = {e.message.id: e.expected for e in examples}
+    scores = score(runs, labels, policy.security.team if policy.security else None)
+    result = check_gate(scores) if gate else None
+    when = datetime.now(UTC)
+    report = render_report(scores, result, model_name=settings.model, rounds=rounds, when=when)
+    path = write_report(settings.data_dir / "evals", report, runs, when)
+    print("\n".join(summary_lines(scores)))
+    if result is not None:
+        print(f"\ngate: {'passed' if result.passed else 'FAILED'}")
+        print("\n".join(result.lines))
+    print(f"\nreport: {path}")
+    return 0 if result is None or result.passed else 1
