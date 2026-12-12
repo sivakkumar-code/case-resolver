@@ -177,6 +177,49 @@ class Analysis(_Model):
         return self
 
 
+# ---------- cases ----------
+
+CaseStatus = Literal["open", "needs_review"]
+
+
+class CaseDraft(_Model):
+    """A case before it is stored. The store gives it a number and a creation time."""
+
+    message_id: Id
+    item_number: int = Field(ge=1, description="Which item of the message this case is for, from 1.")
+    kind: ItemKind
+    team: Id | None  # None only while a person decides (needs_review)
+    priority: Priority
+    status: CaseStatus
+    summary: Text
+    quotes: tuple[str, ...] = Field(min_length=1)
+    feeling: str | None = None
+    channel: Channel
+    sender: Sender
+    subject: str | None = None
+    routing: tuple[str, ...] = Field(min_length=1, description="Why the case went where it went, in order.")
+
+    @model_validator(mode="after")
+    def _is_a_case(self) -> Self:
+        if self.kind not in CASE_KINDS:
+            raise ValueError(f"a {self.kind!r} item does not become a case")
+        if self.status == "open" and self.team is None:
+            raise ValueError("an open case needs a team; without one it needs review")
+        return self
+
+
+class Case(CaseDraft):
+    """A stored case."""
+
+    number: int = Field(ge=1)
+    created_at: AwareDatetime
+
+    @property
+    def ref(self) -> str:
+        """How people refer to the case, e.g. CASE-0007."""
+        return f"CASE-{self.number:04d}"
+
+
 # ---------- test labels: the right answer for a test message ----------
 
 

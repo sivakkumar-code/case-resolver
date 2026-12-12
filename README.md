@@ -9,8 +9,8 @@
 **A customer email, comment or query comes in. Case Resolver works out what it says and acts on it: a problem becomes a
 case for the right team, praise becomes a post on the company's Celebrate All Wins page.**
 
-> 🚧 **In progress.** Working today: a message is split into items (kind, team, priority, recipient, feeling) with
-> quotes checked against the message. Cases and win posts come next. See [Progress](#progress).
+> 🚧 **In progress.** Working today: a message is split into items with quotes checked against the message, and its
+> problems become stored cases routed by rules in code. Win posts come next. See [Progress](#progress).
 
 The finished flow:
 
@@ -85,6 +85,41 @@ message (ignoring case, spacing and curly vs straight quote marks), and every te
 the schema or a check, the model is told exactly what is wrong and answers once more. The message is passed as data,
 inside `<message>` tags, and the prompt says instructions inside it are ignored.
 
+## Opening cases
+
+```bash
+.venv/bin/caseresolver process --id msg-025      # analyse a message and open its cases
+.venv/bin/caseresolver cases                     # every case
+.venv/bin/caseresolver cases --team billing      # one team's queue
+.venv/bin/caseresolver cases --review            # cases waiting for a person to check them
+.venv/bin/caseresolver cases --number 1          # one case in full, as JSON
+```
+
+```text
+msg-025: 2 case(s) created
+
+CASE-0001  cancellation → customer-success · high · open
+  The customer wants to close their account immediately instead of at the end of the month.
+  why: a cancellation always goes to customer-success
+
+CASE-0002  refund_request → billing · normal · open
+  The customer is requesting a refund for three unused months of service they have already paid for.
+  why: a refund_request always goes to billing
+```
+
+The model suggests a team and priority; **routing rules in code decide**, and every case records why
+(`routing.json`, next to the teams, so another company changes the file, not the code):
+
+| Rule | Example |
+|---|---|
+| some kinds always go to one team | refunds → Billing; cancellations and complaints → Customer Success |
+| minimum priority per kind | a cancellation is at least high |
+| a person checks it first (`needs_review`) | too vague to act on, the model's confidence is low, or it mentions a security word (`phish`, `hack`, `breach`, …) but isn't routed to Security |
+
+Cases are stored in SQLite (`.caseresolver-data/cases.db`) behind a `CaseStore` interface. A message never gets its
+cases twice: a message that already has cases isn't sent to the model again, and the check and the insert happen in one
+write transaction, with a unique key as a backstop (tested with 8 writers at once).
+
 ## Works with your model
 
 Set `CASERESOLVER_MODEL` to `provider:model` and add that provider's key. No code changes.
@@ -136,6 +171,7 @@ added and why. `main` is the latest finished step.
 | ✅ 01 | Quality gates: ruff, mypy (strict), coverage ≥ 90%, pre-commit, GitHub Actions CI |
 | ✅ 02 | Domain models (`Message`, `Sender`, `Team`, `Person`, `Directory`, labels), the demo company's teams and staff, 36 labelled test messages covering all 8 kinds; data files are checked on load (unknown fields, teams and people); `caseresolver examples` |
 | ✅ 03 | Understanding a message: one structured model call splits it into items (kind, summary, quotes, team, priority, recipient, feeling, confidence); code checks every quote is in the message and every team exists, and sends problems back once; works the same way for every provider; `caseresolver analyse` |
+| ✅ 04 | Cases: routing rules in code from `routing.json` (fixed teams per kind, minimum priority, review for vague, low-confidence or security-sounding items), every decision explained; `CaseStore` interface and SQLite store, numbered cases (`CASE-0001`), no duplicates for a repeated message even with parallel writers; `caseresolver process`, `caseresolver cases` |
 
 ## License
 

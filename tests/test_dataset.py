@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from caseresolver.dataset import DataError, load_directory, load_examples
+from caseresolver.dataset import DataError, load_directory, load_examples, load_policy
 from caseresolver.domain import CASE_KINDS, ITEM_KINDS, Directory, LabelledMessage
 
 TEAMS = [{"id": "billing", "name": "Billing", "description": "Invoices."}]
@@ -140,14 +140,44 @@ def test_demo_has_the_hard_cases(demo: tuple[Directory, tuple[LabelledMessage, .
     assert {item.priority for item in items if item.priority} == {"low", "normal", "high", "urgent"}
 
 
-def test_demo_labels_follow_the_planned_routing(demo: tuple[Directory, tuple[LabelledMessage, ...]]) -> None:
-    """Refunds go to Billing; cancellations and complaints go to Customer Success; a cancellation is high priority."""
-    _, examples = demo
+def test_demo_labels_follow_the_routing_rules(demo: tuple[Directory, tuple[LabelledMessage, ...]]) -> None:
+    """Labels and routing.json agree: a kind with a fixed team has that team, and no label is below a minimum."""
+    directory, examples = demo
+    policy = load_policy(directory)
+    order = ["low", "normal", "high", "urgent"]
     for item in (item for e in examples for item in e.expected):
-        if item.kind == "refund_request":
-            assert item.team == "billing"
-        if item.kind in {"cancellation", "complaint"}:
-            assert item.team == "customer-success"
-        if item.kind == "cancellation":
-            assert item.priority == "high"
+        if item.kind in policy.kind_teams:
+            assert item.team == policy.kind_teams[item.kind]
+        if item.kind in policy.minimum_priority and item.priority is not None:
+            assert order.index(item.priority) >= order.index(policy.minimum_priority[item.kind])
         assert (item.kind in CASE_KINDS) == (item.priority is not None)
+
+
+# ---------- routing rules ----------
+
+
+def test_loads_the_routing_rules(tmp_path: Path) -> None:
+    write_company(tmp_path)
+    (tmp_path / "routing.json").write_text(json.dumps({"kind_teams": {"refund_request": "billing"}}))
+    assert load_policy(load_directory(tmp_path), tmp_path).kind_teams == {"refund_request": "billing"}
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"kind_teams": {"refund_request": "finance"}},
+        {"security": {"team": "finance", "words": ["hack"]}},
+    ],
+)
+def test_routing_rules_must_name_real_teams(tmp_path: Path, rules: dict[str, object]) -> None:
+    write_company(tmp_path)
+    (tmp_path / "routing.json").write_text(json.dumps(rules))
+    with pytest.raises(DataError, match=r"routing\.json: unknown team\(s\): finance"):
+        load_policy(load_directory(tmp_path), tmp_path)
+
+
+def test_invalid_routing_rules(tmp_path: Path) -> None:
+    write_company(tmp_path)
+    (tmp_path / "routing.json").write_text(json.dumps({"kind_teams": {"question": "billing"}}))
+    with pytest.raises(DataError, match="'question' never becomes a case"):
+        load_policy(load_directory(tmp_path), tmp_path)

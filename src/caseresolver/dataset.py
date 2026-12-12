@@ -1,4 +1,4 @@
-"""Loads a company's directory (teams, people) and labelled test messages from JSON files.
+"""Loads a company's directory (teams, people), routing rules and labelled test messages from JSON files.
 
 The demo company's files are in `caseresolver/demo/`. Another company uses the same file formats in its own folder.
 """
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from caseresolver.domain import Directory, LabelledMessage
 from caseresolver.errors import CaseResolverError
+from caseresolver.routing import RoutingPolicy
 
 DEMO_DIR = Path(__file__).parent / "demo"
 
@@ -24,6 +25,16 @@ def load_directory(folder: Path = DEMO_DIR) -> Directory:
     teams = _read_json(folder / "teams.json")
     people = _read_json(folder / "people.json")
     return _validate(Directory, {"teams": teams, "people": people}, f"{folder / 'teams.json'} or people.json")
+
+
+def load_policy(directory: Directory, folder: Path = DEMO_DIR) -> RoutingPolicy:
+    """Read `routing.json` and check every team it names exists."""
+    path = folder / "routing.json"
+    policy = _validate(RoutingPolicy, _read_json(path), str(path))
+    unknown = sorted(policy.team_ids - directory.team_ids)
+    if unknown:
+        raise DataError(f"{path}: unknown team(s): {', '.join(unknown)}")
+    return policy
 
 
 def load_examples(directory: Directory, folder: Path = DEMO_DIR) -> tuple[LabelledMessage, ...]:
