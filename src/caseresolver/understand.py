@@ -16,6 +16,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from caseresolver.domain import Analysis, Directory, FollowUp, Message
 from caseresolver.errors import CaseResolverError
+from caseresolver.resilience import structured
 
 MAX_ATTEMPTS = 2  # the first answer, plus one corrected answer
 
@@ -101,7 +102,7 @@ def analyse(
 
     Raises InvalidAnalysisError if no valid answer comes after MAX_ATTEMPTS.
     """
-    runnable = model.with_structured_output(Analysis, include_raw=True)
+    runnable = structured(model, Analysis)
     prompt: list[BaseMessage] = [
         SystemMessage(system_prompt(directory)),
         HumanMessage(render_message(message, follow_up)),

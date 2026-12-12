@@ -1,20 +1,11 @@
 name: Evals
 
 # The real evals (Gemini): the labelled messages, scored against the quality bar in src/caseresolver/evals/gate.py.
-# They cost model requests (36 messages x rounds, on a free tier), so they run only when something that changes what
-# the product decides changes, or by hand ("Run workflow"). The normal CI (ci.yml) runs on every push regardless.
+# Run by hand only ("Run workflow" in the Actions tab), before moving main to a step that changes what the product
+# decides (prompt, routing, recipient matching, models, labels). One eval is ~80-100 model requests, and Gemini's
+# free tier allows 500 a day for the model, shared with local runs, so it doesn't run on every push.
+# The normal CI (ci.yml) runs on every push regardless.
 on:
-  push:
-    paths:
-      - "src/caseresolver/understand.py"
-      - "src/caseresolver/routing.py"
-      - "src/caseresolver/wins.py"
-      - "src/caseresolver/domain.py"
-      - "src/caseresolver/llm.py"
-      - "src/caseresolver/evals/**"
-      - "src/caseresolver/demo/**"
-      - "pyproject.toml"
-      - ".github/workflows/evals.yml"
   workflow_dispatch:
     inputs:
       rounds:

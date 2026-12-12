@@ -354,6 +354,19 @@ class Clarification(_Model):
     asked_at: AwareDatetime
 
 
+# ---------- messages that couldn't be processed yet ----------
+
+
+class HeldMessage(_Model):
+    """A message kept because the model failed (down, rate-limited, or unusable answers): never lost, retried later."""
+
+    message: Message
+    reply: Text | None = None  # the sender's reply to our questions, if that was the step that failed
+    reason: Text  # the error type, e.g. "GoogleRateLimitError"; never the message text
+    held_at: AwareDatetime
+    attempts: int = Field(default=1, ge=1)  # how many times processing was tried and failed
+
+
 # ---------- what happened to a message ----------
 
 

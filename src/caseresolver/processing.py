@@ -8,12 +8,17 @@
 When a problem in the message is too vague to act on, the sender is asked one or two questions first and nothing is
 created yet. Their reply is read together with the message and processing continues. We ask once: if the reply is
 still vague, the case goes to a person (needs review). If the sender never replies, someone can continue without it.
+
+A message is never lost: if the model fails even after the retries (down, rate-limited, or giving unusable answers),
+the message (and the sender's reply, if that was the step that failed) is held, and `retry_held` tries it again.
+Lookups that only add information (help answers, the same-problem check) don't hold a message: they are noted.
 """
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from langchain_core.exceptions import ModelError
 from langchain_core.language_models import BaseChatModel
 
 from caseresolver.answers import try_answer
@@ -27,15 +32,18 @@ from caseresolver.domain import (
     Clarification,
     FeedbackDraft,
     FollowUp,
+    HeldMessage,
     Item,
     Message,
 )
 from caseresolver.errors import CaseResolverError
 from caseresolver.help import HelpIndex
+from caseresolver.logs import get_logger
 from caseresolver.routing import RoutingPolicy, decide
 from caseresolver.similar import link_same_problems
 from caseresolver.store import Result, Store
-from caseresolver.understand import analyse
+from caseresolver.tracing import traced
+from caseresolver.understand import InvalidAnalysisError, analyse
 from caseresolver.wins import draft_wins
 
 Clock = Callable[[], datetime]
@@ -49,12 +57,17 @@ class NotWaitingError(CaseResolverError):
     """A reply came for a message that isn't waiting for one."""
 
 
+class NotHeldError(CaseResolverError):
+    """A retry was asked for a message that isn't held."""
+
+
 @dataclass(frozen=True)
 class Outcome:
     message: Message
     result: Result | None  # None while the message waits for the sender's reply
     waiting: Clarification | None = None  # the questions the sender was asked
     created: bool = False  # False: nothing new was stored by this call (processed before, or already waiting)
+    held: HeldMessage | None = None  # the model failed: the message is kept, to be retried
 
 
 def draft_cases(
@@ -147,6 +160,7 @@ def suggest_fixes(model: BaseChatModel, drafts: Sequence[CaseDraft], help_index:
     return suggested
 
 
+@traced("process message")
 def process_message(
     message: Message, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
@@ -157,28 +171,37 @@ def process_message(
     known = _known(message, store)
     if known is not None:
         return known
-    analysis = analyse(model, message, company.directory)
-    if vague_items(analysis):
-        questions = ask_questions(model, message, analysis)
+    try:
+        analysis = analyse(model, message, company.directory)
+        questions = ask_questions(model, message, analysis) if vague_items(analysis) else None
+    except (ModelError, InvalidAnalysisError) as error:
+        return _hold(message, None, error, store, now)
+    if questions is not None:
         clarification = Clarification(
             message=message, questions=questions, first_analysis=analysis.items, asked_at=now()
         )
         if store.ask(clarification):
+            get_logger().info("message.waiting", extra={"message_id": message.id, "questions": len(questions)})
             return Outcome(message=message, result=None, waiting=clarification, created=True)
         return _known(message, store) or Outcome(message=message, result=None)  # another writer got there first
     return _save(message, analysis, model=model, company=company, store=store, now=now)
 
 
+@traced("answer from the sender")
 def answer(
     message_id: str, reply: str, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
     """The sender answered our questions: read the message and the reply together, and act on them."""
     waiting = _waiting(message_id, store)
     follow_up = FollowUp(questions=waiting.questions, reply=reply)
-    analysis = analyse(model, waiting.message, company.directory, follow_up)
+    try:
+        analysis = analyse(model, waiting.message, company.directory, follow_up)
+    except (ModelError, InvalidAnalysisError) as error:
+        return _hold(waiting.message, reply, error, store, now)  # the reply is kept with it
     return _save(waiting.message, analysis, model=model, company=company, store=store, now=now, follow_up=follow_up)
 
 
+@traced("continue without a reply")
 def continue_without_reply(
     message_id: str, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
 ) -> Outcome:
@@ -197,6 +220,30 @@ def continue_without_reply(
         now=now,
         skipped_questions=waiting.questions,
     )
+
+
+def retry_held(
+    message_id: str, *, model: BaseChatModel, company: Company, store: Store, now: Clock = _utc_now
+) -> Outcome:
+    """Try a held message again: its analysis, or the sender's reply if that was the step that failed."""
+    held = store.held_for(message_id)
+    if held is None:
+        raise NotHeldError(f"{message_id} isn't held")
+    if held.reply is not None:
+        return answer(message_id, held.reply, model=model, company=company, store=store, now=now)
+    return process_message(held.message, model=model, company=company, store=store, now=now)
+
+
+def _hold(message: Message, reply: str | None, error: Exception, store: Store, now: Clock) -> Outcome:
+    reason = type(error).__name__ if isinstance(error, ModelError) else str(error)
+    held = store.hold(HeldMessage(message=message, reply=reply, reason=reason, held_at=now()))
+    if held is None:  # another process finished it meanwhile
+        return _known(message, store) or Outcome(message=message, result=None)
+    get_logger().warning(
+        "message.held",
+        extra={"message_id": message.id, "error": type(error).__name__, "attempts": held.attempts},
+    )
+    return Outcome(message=message, result=None, held=held)
 
 
 def _query(item: Item) -> str:
@@ -249,5 +296,17 @@ def _save(
         follow_up=follow_up,
         skipped_questions=tuple(skipped_questions),
         answers=answers,
+    )
+    get_logger().info(
+        "message.processed",
+        extra={
+            "message_id": message.id,
+            "new": created,  # not "created": that name is taken by Python's LogRecord
+            "items": len(analysis.items),
+            "cases": len(result.cases),
+            "wins": len(result.wins),
+            "answers": len(result.answers),
+            "feedback": len(result.feedback),
+        },
     )
     return Outcome(message=message, result=result, created=created)

@@ -8,6 +8,7 @@ from caseresolver.domain import (
     Directory,
     ExpectedItem,
     Feedback,
+    HeldMessage,
     Item,
     LabelledMessage,
     WinPost,
@@ -60,9 +61,11 @@ _NO_ACTION = {
 
 def render_outcome(outcome: Outcome, directory: Directory) -> str:
     message_id = outcome.message.id
+    if outcome.held is not None:
+        return render_held(outcome.held)
     if outcome.result is None:
         waiting = outcome.waiting
-        if waiting is None:  # pragma: no cover - an outcome has a result or questions
+        if waiting is None:  # pragma: no cover - an outcome has a result, questions, or is held
             return f"{message_id}: nothing to show"
         head = (
             f"{message_id}: too vague to act on yet; waiting for the sender's reply"
@@ -113,6 +116,23 @@ def render_questions(waiting: Clarification) -> str:
         f"Questions for the sender:\n{questions}\n\n"
         f'When they reply:      caseresolver reply {message_id} "their answer"\n'
         f"If they never reply:  caseresolver continue {message_id}"
+    )
+
+
+def render_held(held: HeldMessage) -> str:
+    step = "the sender's reply" if held.reply is not None else "the message"
+    tries = "1 time" if held.attempts == 1 else f"{held.attempts} times"
+    return (
+        f"{held.message.id}: held, not processed: the model failed on {step} ({held.reason}), {tries} so far.\n"
+        f"It is kept, nothing is lost. Try again later:  caseresolver retry {held.message.id}"
+    )
+
+
+def held_row(held: HeldMessage) -> str:
+    what = "reply" if held.reply is not None else "message"
+    return (
+        f"{held.message.id}  {what:<7}  held {held.held_at:%Y-%m-%d %H:%M} UTC  tries: {held.attempts}  "
+        f"{shorten(held.reason, 60)}"
     )
 
 

@@ -242,7 +242,38 @@ gets a record (the model's analysis) saved in the same transaction as its cases,
 A message is processed once: one that was processed before isn't sent to the model again, and the check and the
 writes happen in one write transaction, with unique keys as a backstop (tested with 8 writers at once). A message
 waiting for the sender is kept in the same database and stops waiting in the transaction that stores its result. The
-database has a schema version (now 3) and upgrades an older one step by step when opened, all in one transaction.
+database has a schema version (now 5) and upgrades an older one step by step when opened, all in one transaction.
+
+## When the model fails
+
+- **Retries, in one place.** Every model call goes through `resilience.structured()`: rate limits, timeouts,
+  connection and server errors are retried with a growing wait (about 5 s, 10 s, 20 s; 4 attempts; settings in
+  `.env.example`). A bad key or a bad request isn't retried. The providers' own retries are switched off, so the two
+  layers don't multiply the requests (measured: the OpenAI and Claude clients otherwise make 3 per call).
+- **A message is never lost.** If the model still fails, or keeps giving unusable answers, the message (and the
+  sender's reply, if that step failed) is **held**: `caseresolver held` lists them, `caseresolver retry MSG` tries
+  again, and the command exits with code 2. Lookups that only add information (help answers, the same-problem check)
+  never hold a message: the failure is noted on the case.
+
+```text
+$ caseresolver process "Our Slack alerts for overdue tasks stopped arriving in the #ops channel..."
+cli-f2b2350fb3ae: held, not processed: the model failed on the message (GoogleModelNotFoundError), 1 time so far.
+It is kept, nothing is lost. Try again later:  caseresolver retry cli-f2b2350fb3ae
+```
+
+- **JSON logs** on stderr (`CASERESOLVER_LOG_LEVEL=INFO`), one object per line, with ids, kinds, counts and error
+  types, never message text:
+
+```text
+{"time": "2026-12-12T21:53:22.545+00:00", "level": "WARNING", "event": "model.call_failed", "error": "OpenAIRateLimitError", "retryable": true}
+```
+
+- **LangSmith tracing** (optional, `LANGSMITH_TRACING=true` and a key): one trace per processed message, reply,
+  continue or retry, with every model call nested in it. A trace contains the prompts, so keep it off for data that
+  mustn't leave your machine.
+
+Known limit: retries don't read the provider's suggested wait. A daily quota (Gemini's free tier: 500 requests a day
+per model) is retried for about 35 seconds before the message is held, which is pointless but harmless.
 
 ## Evals: measured, not guessed
 
@@ -278,8 +309,10 @@ of Product Engineering; "Is that on your roadmap?" adds a question to a feature 
 
 Each eval writes a markdown report (scores, the gate, a kind confusion table, every mistake with its count) and a
 JSON file with every run to `.caseresolver-data/evals/`. In CI, `.github/workflows/evals.yml` runs
-`caseresolver eval --gate --rounds 2` when a push changes what the product decides (prompt, routing, recipient
-matching, models, labels) or by hand; it needs the `GOOGLE_API_KEY` repository secret.
+`caseresolver eval --gate --rounds 2` **by hand** ("Run workflow" in the Actions tab), before `main` moves to a change
+in what the product decides (prompt, routing, recipient matching, models, labels). It needs the `GOOGLE_API_KEY`
+repository secret. It isn't run on every push: one eval is ~80–100 model requests, and Gemini's free tier allows 500
+a day for the model.
 
 ## Works with your model
 
@@ -338,6 +371,7 @@ added and why. `main` is the latest finished step.
 | ✅ 07 | Asking the sender: a message with a problem too vague to act on waits, with one or two model-written questions (a safe default if they're unusable); the reply is read with the message; one round only; continue without a reply; schema version 3 with upgrades applied step by step; `waiting`, `reply`, `continue` |
 | ✅ 08 | The same problem, reported again: a new issue is compared with its team's recent open issue cases by the model and linked to the first report of the same fault; vague cases aren't compared; a failed check never costs the case; `cases` shows the link |
 | ✅ 09 | Answers from help articles: BM25 keyword search over article sections (no embeddings), answers written only from the sections found with citations and supporting sentences checked in code, no answer rather than a guess; unanswered questions become cases for a team set in `routing.json`; suggested fixes on issue cases; schema version 4; `answers`, `help-search` |
+| ✅ 10 | Failures: retries for retryable provider errors in one place, provider SDK retries off; a message whose processing fails is held (with the sender's reply, if any), never lost, and retried with `retry` (exit code 2); JSON logs without message text; optional LangSmith tracing, one trace per operation; schema version 5; `held`, `retry` |
 
 ## License
 

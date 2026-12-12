@@ -28,6 +28,7 @@ from caseresolver.domain import (
     Feedback,
     FeedbackDraft,
     FollowUp,
+    HeldMessage,
     Item,
     MessageRecord,
     WinDraft,
@@ -80,6 +81,14 @@ class Store(Protocol):
     def waiting_for(self, message_id: str) -> Clarification | None: ...
 
     def list_waiting(self) -> tuple[Clarification, ...]: ...
+
+    def hold(self, held: HeldMessage) -> HeldMessage | None:
+        """Keep a message whose processing failed (counting the attempts). None if it was processed meanwhile."""
+        ...
+
+    def held_for(self, message_id: str) -> HeldMessage | None: ...
+
+    def list_held(self) -> tuple[HeldMessage, ...]: ...
 
     def list_cases(self, team: str | None = None, status: CaseStatus | None = None) -> tuple[Case, ...]: ...
 
@@ -158,6 +167,13 @@ _UPGRADES: dict[int, tuple[str, ...]] = {
             created_at   TEXT    NOT NULL,
             data         TEXT    NOT NULL,
             UNIQUE (message_id, item_number)
+        )""",
+    ),
+    5: (  # step 10: messages held because the model failed; never lost
+        """CREATE TABLE held (
+            message_id   TEXT PRIMARY KEY,
+            held_at      TEXT NOT NULL,
+            data         TEXT NOT NULL  -- the whole HeldMessage as JSON
         )""",
     ),
 }
@@ -252,6 +268,7 @@ class SQLiteStore:
                 (message_id, created_at, analysis, asked),
             )
             db.execute("DELETE FROM questions WHERE message_id = ?", (message_id,))
+            db.execute("DELETE FROM held WHERE message_id = ?", (message_id,))
             result = self._result(db, message_id)
         if result is None:  # pragma: no cover - just written in the same transaction
             raise StoreError(f"the result for {message_id} could not be read back")
@@ -274,6 +291,7 @@ class SQLiteStore:
                 "INSERT INTO questions (message_id, asked_at, data) VALUES (?, ?, ?)",
                 (message_id, clarification.asked_at.isoformat(), clarification.model_dump_json()),
             )
+            db.execute("DELETE FROM held WHERE message_id = ?", (message_id,))
         return True
 
     def waiting_for(self, message_id: str) -> Clarification | None:
@@ -285,6 +303,33 @@ class SQLiteStore:
         with self._connect() as db:
             rows = db.execute("SELECT data FROM questions ORDER BY asked_at, message_id").fetchall()
         return tuple(Clarification.model_validate_json(data) for (data,) in rows)
+
+    # ---------- messages held after a failure ----------
+
+    def hold(self, held: HeldMessage) -> HeldMessage | None:
+        message_id = held.message.id
+        with self._connect() as db, _transaction(db):
+            if db.execute("SELECT 1 FROM messages WHERE message_id = ?", (message_id,)).fetchone():
+                return None
+            row = db.execute("SELECT data FROM held WHERE message_id = ?", (message_id,)).fetchone()
+            if row is not None:
+                earlier = HeldMessage.model_validate_json(row[0])
+                held = held.model_copy(update={"attempts": earlier.attempts + 1, "reply": held.reply or earlier.reply})
+            db.execute(
+                "INSERT OR REPLACE INTO held (message_id, held_at, data) VALUES (?, ?, ?)",
+                (message_id, held.held_at.isoformat(), held.model_dump_json()),
+            )
+        return held
+
+    def held_for(self, message_id: str) -> HeldMessage | None:
+        with self._connect() as db:
+            row = db.execute("SELECT data FROM held WHERE message_id = ?", (message_id,)).fetchone()
+        return HeldMessage.model_validate_json(row[0]) if row else None
+
+    def list_held(self) -> tuple[HeldMessage, ...]:
+        with self._connect() as db:
+            rows = db.execute("SELECT data FROM held ORDER BY held_at, message_id").fetchall()
+        return tuple(HeldMessage.model_validate_json(data) for (data,) in rows)
 
     # ---------- cases ----------
 

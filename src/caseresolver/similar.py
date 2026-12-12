@@ -22,6 +22,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field
 
 from caseresolver.domain import Case, CaseDraft
+from caseresolver.resilience import structured
 from caseresolver.store import Store
 
 WINDOW = timedelta(days=14)
@@ -95,7 +96,7 @@ def _first_report(match: Case, store: Store) -> int:
 def _ask(model: BaseChatModel, draft: CaseDraft, candidates: list[Case]) -> SameProblem | None:
     cases = "\n".join(f"- {case.number}: {case.summary}" for case in candidates)
     quotes = " / ".join(f'"{quote}"' for quote in draft.quotes)
-    result: Any = model.with_structured_output(SameProblem, include_raw=True).invoke(
+    result: Any = structured(model, SameProblem).invoke(
         [
             SystemMessage(SAME_PROBLEM_PROMPT),
             HumanMessage(

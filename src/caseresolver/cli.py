@@ -7,6 +7,7 @@
 - `caseresolver cases`, `wins` (the Celebrate All Wins page), `approve-win` / `reject-win`, `feedback`.
 - `caseresolver waiting`, `reply MSG "answer"`, `continue MSG`: messages too vague to act on wait for the sender.
 - `caseresolver answers` lists questions answered from the help articles; `help-search "text"` shows what matches.
+- `caseresolver held`, `retry MSG`: messages kept because the model failed (exit code 2), and trying them again.
 - `caseresolver eval [--rounds N] [--gate]` scores the model on the labelled messages.
 """
 
@@ -28,13 +29,18 @@ from caseresolver.evals.gate import check_gate
 from caseresolver.evals.runner import render_report, run_messages, summary_lines, write_report
 from caseresolver.evals.scoring import Run, score
 from caseresolver.llm import build_chat_model
-from caseresolver.processing import answer, continue_without_reply, process_message
+from caseresolver.logs import configure_logging
+from caseresolver.processing import answer, continue_without_reply, process_message, retry_held
+from caseresolver.resilience import Retries
+from caseresolver.resilience import configure as configure_retries
 from caseresolver.store import SQLiteStore
+from caseresolver.tracing import configure_tracing, flush_traces
 from caseresolver.understand import analyse
 from caseresolver.views import (
     answer_row,
     case_row,
     feedback_row,
+    held_row,
     render_analysis,
     render_outcome,
     render_win,
@@ -91,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("feedback", help="the product feedback list (feature requests)")
     commands.add_parser("waiting", help="messages waiting for the sender to answer our questions")
     commands.add_parser("answers", help="questions answered from the help articles")
+    commands.add_parser("held", help="messages kept because the model failed, waiting to be retried")
+    retry = commands.add_parser("retry", help="try a held message again")
+    retry.add_argument("message_id", help="e.g. msg-001")
     search = commands.add_parser("help-search", help="the help article sections a text matches (no model call)")
     search.add_argument("text", help="the text to search for, in quotes")
     reply = commands.add_parser("reply", help="the sender's answer to our questions; processing continues")
@@ -109,34 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one command. Returns 0 if it worked, 1 if it failed with a one-line error on stderr."""
+    """Run one command. Exit codes: 0 it worked; 1 it failed, with a one-line error on stderr; 2 the model failed and
+    the message is held, to be retried (`caseresolver retry`)."""
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "examples":
-            return _examples(args.id)
-        if args.command == "analyse":
-            return _analyse(args.text, args.id, args.channel, as_json=args.json)
-        if args.command == "process":
-            return _process(args.text, args.id, args.channel)
-        if args.command == "cases":
-            return _cases(args.team, args.review, args.number)
-        if args.command == "wins":
-            return _wins(args.status)
-        if args.command in {"approve-win", "reject-win"}:
-            return _decide_win(args.number, args.command.removesuffix("-win"), args.by, args)
-        if args.command == "feedback":
-            return _feedback()
-        if args.command == "waiting":
-            return _waiting()
-        if args.command == "answers":
-            return _answers()
-        if args.command == "help-search":
-            return _help_search(args.text)
-        if args.command in {"reply", "continue"}:
-            return _follow_up(args.message_id, args.text if args.command == "reply" else None)
-        if args.command == "eval":
-            return _eval(args.rounds, args.ids, args.pause, gate=args.gate)
-        print(build_chat_model(Settings()).invoke(args.question).text)
+        _start(Settings())
+        return _run(args)
     except ValidationError as error:  # a setting has a value of the wrong kind, e.g. a timeout of "abc"
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
         print(f"error: invalid setting: {problems}", file=sys.stderr)
@@ -147,6 +134,54 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ModelError as error:  # the provider refused or failed: bad key, rate limit, timeout, ...
         print(f"error: the model call failed ({type(error).__name__})", file=sys.stderr)
         return 1
+    finally:
+        flush_traces()
+
+
+def _start(settings: Settings) -> None:
+    """Logging, retries and tracing, from the settings, before any command runs."""
+    configure_logging(settings.log_level)
+    configure_retries(
+        Retries(
+            attempts=settings.model_attempts,
+            initial_wait=settings.retry_first_wait_seconds,
+            max_wait=settings.retry_longest_wait_seconds,
+        )
+    )
+    configure_tracing(settings)
+
+
+def _run(args: argparse.Namespace) -> int:
+    """Dispatch to the command. Errors are turned into messages and exit codes by main()."""
+    if args.command == "examples":
+        return _examples(args.id)
+    if args.command == "analyse":
+        return _analyse(args.text, args.id, args.channel, as_json=args.json)
+    if args.command == "process":
+        return _process(args.text, args.id, args.channel)
+    if args.command == "cases":
+        return _cases(args.team, args.review, args.number)
+    if args.command == "wins":
+        return _wins(args.status)
+    if args.command in {"approve-win", "reject-win"}:
+        return _decide_win(args.number, args.command.removesuffix("-win"), args.by, args)
+    if args.command == "feedback":
+        return _feedback()
+    if args.command == "waiting":
+        return _waiting()
+    if args.command == "answers":
+        return _answers()
+    if args.command == "help-search":
+        return _help_search(args.text)
+    if args.command in {"reply", "continue"}:
+        return _follow_up(args.message_id, args.text if args.command == "reply" else None)
+    if args.command == "eval":
+        return _eval(args.rounds, args.ids, args.pause, gate=args.gate)
+    if args.command == "held":
+        return _held()
+    if args.command == "retry":
+        return _retry(args.message_id)
+    print(build_chat_model(Settings()).invoke(args.question).text)
     return 0
 
 
@@ -203,7 +238,7 @@ def _process(text: str | None, message_id: str | None, channel: str) -> int:
         message, model=build_chat_model(settings), company=company, store=SQLiteStore(settings.store_db)
     )
     print(render_outcome(outcome, company.directory))
-    return 0
+    return 2 if outcome.held is not None else 0
 
 
 def _cases(team: str | None, review: bool, number: int | None) -> int:
@@ -269,7 +304,24 @@ def _follow_up(message_id: str, reply: str | None) -> int:
     else:
         outcome = answer(message_id, reply, model=model, company=company, store=store)
     print(render_outcome(outcome, company.directory))
+    return 2 if outcome.held is not None else 0
+
+
+def _held() -> int:
+    held = SQLiteStore(Settings().store_db).list_held()
+    for message in held:
+        print(held_row(message))
+    print(f"{len(held)} held message(s)")
     return 0
+
+
+def _retry(message_id: str) -> int:
+    settings = Settings()
+    company = load_company()
+    model = build_chat_model(settings)
+    outcome = retry_held(message_id, model=model, company=company, store=SQLiteStore(settings.store_db))
+    print(render_outcome(outcome, company.directory))
+    return 2 if outcome.held is not None else 0
 
 
 def _answers() -> int:

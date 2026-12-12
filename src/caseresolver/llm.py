@@ -8,6 +8,7 @@ from caseresolver.config import Settings
 from caseresolver.errors import ConfigurationError
 
 PROVIDERS = ("google_genai", "openai", "anthropic")
+SDK_SINGLE_ATTEMPT = {"google_genai": 1, "openai": 0, "anthropic": 0}  # the max_retries value meaning "one request"
 
 
 def build_chat_model(settings: Settings) -> BaseChatModel:
@@ -26,11 +27,19 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
     # init_chat_model's other overloads and would type the result Any instead of BaseChatModel.
     key = _require_key(settings, provider)
     timeout = settings.model_timeout_seconds
+    # Retries happen in caseresolver.resilience, so the SDKs make exactly one request per call. Measured: OpenAI and
+    # Claude clients otherwise make 3; Gemini's max_retries becomes the Google client's `attempts` (1 = one request).
+    retries = SDK_SINGLE_ATTEMPT[provider]
     if provider == "openai" and settings.openai_base_url:
         return init_chat_model(
-            model_name, model_provider=provider, api_key=key, timeout=timeout, base_url=settings.openai_base_url
+            model_name,
+            model_provider=provider,
+            api_key=key,
+            timeout=timeout,
+            max_retries=retries,
+            base_url=settings.openai_base_url,
         )
-    return init_chat_model(model_name, model_provider=provider, api_key=key, timeout=timeout)
+    return init_chat_model(model_name, model_provider=provider, api_key=key, timeout=timeout, max_retries=retries)
 
 
 def _require_key(settings: Settings, provider: str) -> SecretStr:

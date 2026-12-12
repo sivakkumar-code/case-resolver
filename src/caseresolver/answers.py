@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from caseresolver.domain import HelpReply
 from caseresolver.help import Hit
+from caseresolver.resilience import structured
 from caseresolver.understand import contains_quote
 
 ANSWER_PROMPT = """\
@@ -46,7 +47,7 @@ def answer_from_help(model: BaseChatModel, question: str, hits: list[Hit]) -> He
         return None
     shown = {hit.section.ref: hit.section for hit in hits}
     sections = "\n\n".join(f"[{ref}]\n{section.text}" for ref, section in shown.items())
-    result: Any = model.with_structured_output(ModelAnswer, include_raw=True).invoke(
+    result: Any = structured(model, ModelAnswer).invoke(
         [
             SystemMessage(ANSWER_PROMPT),
             HumanMessage(f"<question>\n{question}\n</question>\n\n<sections>\n{sections}\n</sections>"),

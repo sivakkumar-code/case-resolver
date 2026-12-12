@@ -11,6 +11,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field
 
 from caseresolver.domain import CASE_KINDS, Analysis, Message
+from caseresolver.resilience import structured
 from caseresolver.understand import render_message
 
 QUESTIONS_PROMPT = """\
@@ -43,7 +44,7 @@ def vague_items(analysis: Analysis) -> list[str]:
 def ask_questions(model: BaseChatModel, message: Message, analysis: Analysis) -> tuple[str, ...]:
     """At most two questions about the vague items. Provider errors are raised; an unusable answer is replaced."""
     understood = "\n".join(f"- {summary}" for summary in vague_items(analysis))
-    result: Any = model.with_structured_output(Questions, include_raw=True).invoke(
+    result: Any = structured(model, Questions).invoke(
         [
             SystemMessage(QUESTIONS_PROMPT),
             HumanMessage(f"{render_message(message)}\n\nWhat we understood, but can't act on yet:\n{understood}"),
