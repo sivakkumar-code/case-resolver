@@ -1,0 +1,31 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# private notes: kept locally, not published
+docs/
+ROADMAP.md
+
+# local data
+*.sqlite
+*.db
+.caseresolver-data/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store

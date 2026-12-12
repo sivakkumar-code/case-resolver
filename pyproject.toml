@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "caseresolver"
+version = "0.1.0"
+description = "Turns a plain-language problem report into a case for the right team."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Sivakkumar" }]
+dependencies = [
+    "langchain>=1.5,<2",
+    "langchain-anthropic>=1.5,<2",     # Claude
+    "langchain-google-genai>=4.5,<5",  # Gemini (the default)
+    "langchain-openai>=1.5,<2",        # OpenAI, and any service with an OpenAI-compatible API
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.6,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+]
+
+[project.scripts]
+caseresolver = "caseresolver.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/caseresolver"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
